@@ -1,12 +1,15 @@
-[![CI](https://github.com/orbitalteapot/youtube-pi-image-gen/actions/workflows/build.yml/badge.svg)](https://github.com/orbitalteapot/youtube-pi-image-gen/actions/workflows/build.yml)
+# Pi Image Studio
 
-# Pi Image Generator
+**Make your own Raspberry Pi OS, with your login, Wi-Fi, apps and boot animation already in it.**
+Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard needed.
 
-Make your own Raspberry Pi OS: with your login, Wi-Fi, apps, look and boot animation already in it. Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard needed.
+![Pi Image Studio in the browser: choose a boot animation and see it on a screen before you build](docs/studio.png)
 
-![Pi Image Studio, with the boot animations on the left and a live preview on the right](docs/studio.webp)
+- **Easy**: choose everything in your browser, with a live preview. You don't need to edit any files.
+- **Always up to date**: every image is built with Raspberry Pi's newest official build tool and up-to-date packages.
+- **Works on Windows, macOS and Linux**: the only thing you need is Docker.
 
-Works on Windows, macOS and Linux. The only thing you need is Docker.
+[Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Add your own files](#add-your-own-packages-files-and-commands) · [Help](#if-something-goes-wrong)
 
 ## Make an image
 
@@ -18,29 +21,48 @@ Works on Windows, macOS and Linux. The only thing you need is Docker.
 docker compose up
 ```
 
-**3. Open <http://localhost:8080>**, choose what you want, and press **Build image**. The first build usually takes 30 to 60 minutes, or one to two hours with a desktop. After that it's much quicker, because the base system is reused for a week.
+**3. Open <http://localhost:8080>**, choose what you want, and press **Build image**. The first build usually takes 30 to 60 minutes, or one to two hours with a desktop. After that it's much quicker, because the base system is reused for up to a week.
 
 **4. Write it to an SD card.** When the build is done, Studio shows what to do. The image is in the `output` folder, with the same guide in `START-HERE.html`.
 
 > [!WARNING]
 > The image and `config.env` contain your passwords. Git ignores both, but don't share them.
 
-Prefer the terminal? `docker compose run --rm pi` asks a few questions and builds the image, without a browser.
-
 ## What you can choose
 
-- **A starting point**: home server, smart home, kiosk, media centre, maker, coding or retro games. You can change everything afterwards.
-- **28 apps**, such as Docker, Home Assistant, Pi-hole, Jellyfin, Kodi, Node-RED, a shared folder and VS Code. They are set up and ready when the Pi starts.
-- **A boot animation** in your own colours, with your own text or logo. The preview shows what you get.
-- **A kiosk** that shows one web page on the whole screen, from power-on.
-- **The look**: desktop background, dark mode, a dock, and a dashboard that greets you when you log in.
+### A starting point
+
+Pick one and change anything you like afterwards.
+
+| Starting point | What you get |
+| --- | --- |
+| **Clean and simple** | Raspberry Pi OS with your settings, nothing extra |
+| **Home server** | Docker, a shared folder and a control panel in the browser |
+| **Smart home** | Home Assistant, MQTT and Node-RED |
+| **Kiosk** | One web page on the whole screen, from power-on |
+| **Media centre** | Kodi on the TV, AirPlay and a folder for your films |
+| **Maker** | Desktop with everything for sensors, cameras and Python |
+| **Coding** | Desktop with VS Code, Git, Python, Node.js and Docker |
+| **Retro games** | Desktop with RetroArch and a folder for your games |
+
+### A boot animation
+
+Fifteen to choose from, in your own colours and with your own text or logo. You can also use your own animated GIF.
+
+![The fifteen boot animations with their names: Orbit, Horizon, Aurora, Constellation, Ring, Pulse, Wave, Berry, Teapot, Heartbeat, Equaliser, Warp, Code rain, Terminal and Glitch](docs/animations.gif)
+
+### Apps
+
+28 apps that are set up for you, such as Docker, Home Assistant, Pi-hole, Jellyfin, Kodi, Node-RED, a shared folder and VS Code. Apps that run in Docker are downloaded the first time the Pi has internet.
+
+![Choosing apps in Pi Image Studio, with the size of each one](docs/apps.png)
+
+### And the rest
+
+- **Look**: desktop background, dark mode, a dock, and a dashboard that greets you when you log in.
 - **Network**: Wi-Fi, a fixed IP address, or a hotspot made by the Pi itself.
 - **Hardware**: I2C, SPI, serial port, fan, a turned screen and more.
 - **Security**: automatic updates, a firewall, SSH keys and blocking of repeated wrong passwords.
-
-![The fifteen boot animations, moving](docs/animations.webp)
-
-You can also use your own animated GIF.
 
 ## Add your own packages, files and commands
 
@@ -56,7 +78,7 @@ Everything in the `customize` folder goes into the image:
 | `customize/splash/` | Your own `logo.png`, or `animation.gif` for the animation "Your own" (`SPLASH="custom"`) |
 | `customize/wallpaper.jpg` | Your own desktop background, if you choose "Your own" there too (`WALLPAPER="custom"`) |
 
-## In the terminal
+## Prefer the terminal?
 
 | Command | What it does |
 | --- | --- |
@@ -69,7 +91,8 @@ Your settings are in `config.env`, which you can also edit yourself. [config.exa
 
 ## If something goes wrong
 
-### While building
+<details>
+<summary><b>While building</b></summary>
 
 - **The build failed.** The message says why, and `output/build.log` has everything. Download errors are often temporary, so try again first: it continues after the last finished step.
 - **You want to start from scratch, or free up disk space.** `docker compose down --volumes` deletes the saved base system. Your settings and images are kept.
@@ -77,14 +100,22 @@ Your settings are in `config.env`, which you can also edit yourself. [config.exa
 - **"This computer can't run Raspberry Pi programs yet"** on Linux: run `sudo modprobe binfmt_misc`.
 - **Port 8080 is used by another program.** Change the first 8080 in [compose.yaml](compose.yaml), and open that address instead.
 
-### On the Pi
+</details>
+
+<details>
+<summary><b>On the Pi</b></summary>
 
 - **You can't reach `<name>.local`.** The first start takes a few minutes. If it still doesn't work, find the Pi's IP address in your router and use that instead.
 - **The animation never ends.** Press Esc to see the messages behind it. To always see them, choose **Text** as the boot screen.
 - **The kiosk doesn't show your page.** Log in with SSH and run `journalctl -t pi-kiosk`. You can change the address in `/etc/default/pi-kiosk`. If the page has its own certificate, such as Cockpit or a NAS, set `KIOSK_FLAGS=--ignore-certificate-errors` there. Then run `sudo systemctl restart pi-kiosk`.
 - **The firewall blocks something you added yourself.** Open its port in `customize/first-boot.sh`, for example `ufw allow 8080/tcp`. Docker apps don't need this: Docker opens their ports itself.
 
-## Coming from the video or an older version?
+</details>
+
+## More
+
+<details>
+<summary><b>Coming from the video or an older version?</b></summary>
 
 The project used to be configured in `docker-compose.yml` or `debian/env.list`. Now `docker compose up` is all you need. If you have an old `env.list`, copy it to `config.env`: the names are the same, and settings that are no longer used are ignored.
 
@@ -94,7 +125,10 @@ What else is different:
 - 64-bit is the default. Choose 32-bit for a Pi 1, 2, Zero or Zero W.
 - You get one image, the type you chose, instead of one for each type.
 
-## How it works
+</details>
+
+<details>
+<summary><b>How it works</b></summary>
 
 The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Raspberry Pi uses to make the official images, and adds a last step ([builder/stage-custom](builder/stage-custom)) with your choices. It is privileged because building a disk image means mounting one. Studio only listens on your own computer.
 
@@ -109,4 +143,6 @@ Every build uses the newest pi-gen from Raspberry Pi's repository. If a new vers
 
 To run the tests: `docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests`
 
-This is a community project. It isn't made or endorsed by Raspberry Pi Ltd.
+</details>
+
+[MIT licence](LICENSE). This is a community project. It isn't made or endorsed by Raspberry Pi Ltd.
