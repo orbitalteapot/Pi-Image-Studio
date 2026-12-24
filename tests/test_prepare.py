@@ -84,7 +84,7 @@ def read_with_bash(path, *names: str) -> list[str]:
 @contextmanager
 def stand_ins():
     """The big letters and the Plymouth theme have their own tests and take a while."""
-    theme = mock.Mock(write_theme=lambda splash, folder: (folder / "pi-image.plymouth").write_text(splash.theme))
+    theme = mock.Mock(write_theme=lambda splash, folder, upside_down: (folder / "pi-image.plymouth").write_text(f"{splash.theme} {upside_down}"))
     with mock.patch.dict("sys.modules", {"piimage.plymouth": theme, "piimage.banner": mock.Mock(banner=lambda text, colour: f"{text} {colour}")}):
         yield
 
@@ -107,6 +107,11 @@ class Everything(ProjectTest):
         self.assertEqual(self.read("packages-lean"), "unattended-upgrades\n")
         self.assertEqual(self.read("packages-full"), "\n")
         self.assertRegex(self.read("password.hash"), r"^\$6\$[^$]+\$.{86}\n$")
+
+    def test_animation_on_an_upside_down_screen(self):
+        for rotation, upside_down in (("0", False), ("90", False), ("180", True)):
+            self.make(SPLASH="ring", SCREEN_ROTATION=rotation)
+            self.assertEqual(self.read("rootfs/usr/share/plymouth/themes/pi-image/pi-image.plymouth"), f"ring {upside_down}")
 
     def test_settings_survive_the_shell(self):
         text = "Kari's $(id) `id` \"Pi\" \\"
@@ -142,7 +147,7 @@ class Everything(ProjectTest):
     def test_look(self):
         files = self.make(WELCOME_TEXT="Hello", IMAGE_TYPE="desktop")
         self.assertEqual(self.read("rootfs/usr/local/share/pi-image/banner"), "Hello #00e5a0\n")
-        self.assertEqual(self.read("rootfs/usr/share/plymouth/themes/pi-image/pi-image.plymouth"), "orbit")
+        self.assertEqual(self.read("rootfs/usr/share/plymouth/themes/pi-image/pi-image.plymouth"), "orbit False")
         self.assertEqual(files["rootfs/usr/share/pi-image/wallpaper"], "644")
 
     def test_own_wallpaper(self):

@@ -277,6 +277,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .app em { font-style: normal; font-size: 0.8rem; color: var(--soft); font-variant-numeric: tabular-nums; }
 .app.unavailable:not(:has(:checked)) { cursor: default; background: var(--sunken); }
 .app.unavailable strong { color: var(--soft); }
+.app.unavailable:has(:checked) small { color: var(--wrong); font-weight: 550; }
 
 .more { margin-top: 10px; }
 .more > summary, .log > summary { cursor: pointer; width: fit-content; padding: 6px 10px 6px 4px; border-radius: 6px; font-weight: 600; }
@@ -421,7 +422,7 @@ dialog p { margin-top: 10px; color: var(--soft); }
   .links li { grid-template-columns: 1fr; }
   .links a, .links span { grid-column: 1; }
   .dock { padding: 10px 12px; gap: 6px; }
-  .dock #size { flex-basis: 100%; font-size: 0.78rem; line-height: 1.3; }
+  .dock #size, .dock #last-build { flex-basis: 100%; font-size: 0.78rem; line-height: 1.3; }
   .dock button { padding-inline: 13px; }
   .problems-button { padding: 5px 10px !important; font-size: 0.9rem; }
   .problem-list { left: 12px; }

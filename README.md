@@ -10,17 +10,15 @@ Works on Windows, macOS and Linux. The only thing you need is Docker.
 
 ## Make an image
 
-**1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux.
+**1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. You need about 12 GB of free disk space, or 35 GB for an image with a desktop.
 
-**2. Download this project and start it**
+**2. Download this project**: [get the ZIP file](https://github.com/orbitalteapot/youtube-pi-image-gen/archive/refs/heads/main.zip) and unpack it, or use `git clone https://github.com/orbitalteapot/youtube-pi-image-gen.git`. Then open a terminal in the folder that has `compose.yaml` in it, and type:
 
 ```sh
-git clone https://github.com/orbitalteapot/youtube-pi-image-gen.git
-cd youtube-pi-image-gen
 docker compose up
 ```
 
-**3. Open <http://localhost:8080>**, choose what you want, and press **Build image**. The first build usually takes 30 to 60 minutes. After that it's much quicker, because the base system is reused for a week.
+**3. Open <http://localhost:8080>**, choose what you want, and press **Build image**. The first build usually takes 30 to 60 minutes, or one to two hours with a desktop. After that it's much quicker, because the base system is reused for a week.
 
 **4. Write it to an SD card.** When the build is done, Studio shows what to do. The image is in the `output` folder, with the same guide in `START-HERE.html`.
 
@@ -55,8 +53,8 @@ Everything in the `customize` folder goes into the image:
 | `customize/apps/` | Your own Docker apps: one folder for each, with a `compose.yaml` in it |
 | `customize/setup.sh` | Runs inside the image while it is built, as root |
 | `customize/first-boot.sh` | Runs once on the Pi, the first time it has internet |
-| `customize/splash/` | Your own `logo.png` or `animation.gif` for the boot screen |
-| `customize/wallpaper.jpg` | Your own desktop background |
+| `customize/splash/` | Your own `logo.png`, or `animation.gif` for the animation "Your own" (`SPLASH="custom"`) |
+| `customize/wallpaper.jpg` | Your own desktop background, if you choose "Your own" there too (`WALLPAPER="custom"`) |
 
 ## In the terminal
 
@@ -75,6 +73,7 @@ Your settings are in `config.env`, which you can also edit yourself. [config.exa
 
 - **The build failed.** The message says why, and `output/build.log` has everything. Download errors are often temporary, so try again first: it continues after the last finished step.
 - **You want to start from scratch, or free up disk space.** `docker compose down --volumes` deletes the saved base system. Your settings and images are kept.
+- **"Permission denied" on Linux.** Put `sudo` in front: `sudo docker compose up`.
 - **"This computer can't run Raspberry Pi programs yet"** on Linux: run `sudo modprobe binfmt_misc`.
 - **Port 8080 is used by another program.** Change the first 8080 in [compose.yaml](compose.yaml), and open that address instead.
 
@@ -82,7 +81,7 @@ Your settings are in `config.env`, which you can also edit yourself. [config.exa
 
 - **You can't reach `<name>.local`.** The first start takes a few minutes. If it still doesn't work, find the Pi's IP address in your router and use that instead.
 - **The animation never ends.** Press Esc to see the messages behind it. To always see them, choose **Text** as the boot screen.
-- **The kiosk doesn't show your page.** Log in with SSH and run `journalctl -t pi-kiosk`. You can change the address in `/etc/default/pi-kiosk`.
+- **The kiosk doesn't show your page.** Log in with SSH and run `journalctl -t pi-kiosk`. You can change the address in `/etc/default/pi-kiosk`. If the page has its own certificate, such as Cockpit or a NAS, set `KIOSK_FLAGS=--ignore-certificate-errors` there. Then run `sudo systemctl restart pi-kiosk`.
 - **The firewall blocks something you added yourself.** Open its port in `customize/first-boot.sh`, for example `ufw allow 8080/tcp`. Docker apps don't need this: Docker opens their ports itself.
 
 ## Coming from the video or an older version?

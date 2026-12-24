@@ -18,8 +18,10 @@ if [ "${HAS_SPLASH}" = 1 ]; then
 	# pi-gen's last step puts the theme in the initramfs
 	on_chroot << 'EOF'
 plymouth-set-default-theme pi-image
-# Small sharp screens would get a blurry picture at double size
-sed -i '/^\[Daemon\]/a DeviceScale=1' /etc/plymouth/plymouthd.conf
+# Small sharp screens would get a blurry picture at double size. "Theme" has to stay the first
+# line, or it isn't found and the Pi shows three dots instead.
+sed -i '/^Theme=/a DeviceScale=1' /etc/plymouth/plymouthd.conf
+[ "$(plymouth-set-default-theme)" = pi-image ]
 theme=/usr/share/plymouth/themes/pix/pix.plymouth
 if [ -f "$theme" ]; then
 	# Updates of the desktop switch back to the "pix" theme, so make that one ours too

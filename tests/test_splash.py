@@ -1,19 +1,20 @@
 import io
 import math
 import re
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
-from support import ProjectTest, values
+from support import ROOT, ProjectTest, values
 
 from piimage import splash as layout
 from piimage.banner import banner
 from piimage.plymouth import LARGEST, LINE_SCREENS, MEMORY, write_theme
 from piimage.splash import LONGEST_ANIMATION, Splash, SplashError, kiosk_still, wallpaper
-from piimage.themes import THEMES, writable
+from piimage.themes import FALLBACKS, THEMES, font, missing_letters, writable
 
 DRAWN = [name for name in THEMES if name != "custom"]
 NOWHERE = Path("/nowhere")
@@ -75,6 +76,40 @@ class Themes(unittest.TestCase):
     def test_letters_without_a_font_are_left_out(self):
         self.assertEqual(writable("  Pi \U0010fffd\u0301 e\u0301 "), "Pi é")
         self.assertIsNone(make(text="\U0010fffd").text_image(1080))
+
+    @unittest.skipUnless(all(font(name, 109) for name in ("Inter-Bold", *FALLBACKS)), "Our fonts aren't installed")
+    def test_missing_letters_are_noticed(self):
+        for text in ("", "  My   Pi ", "a\u030a", "Kjøkken 🎉 👍🏽", "Привет", "日本語", "내 파이", "مرحبا"):
+            self.assertFalse(missing_letters(text), text)
+        for text in ("ห้องครัว", "रसोई घर", "Pi \U0010fffd"):
+            self.assertTrue(missing_letters(text), text)
+
+    def test_a_wide_logo_is_large_enough_to_read(self):
+        for name in ("orbit", "pulse", "warp", "ring"):
+            with self.subTest(name):
+                splash = make(name)
+                splash.scene.logo = Image.new("RGBA", (800, 100), "#ff0000")
+                red = splash.frame(0, 400).convert("RGB").split()[0].crop((0, 199, 400, 200)).point(lambda value: 255 * (value > 250))
+                self.assertGreater(red.histogram()[255], 190)
+
+    def test_a_logo_in_the_background_colour_gets_an_edge(self):
+        def hidden(background: str, logo: Image.Image) -> bool:
+            splash = make(SPLASH_BACKGROUND=background)
+            splash.scene.logo = logo
+            return splash.scene.logo_is_hidden
+
+        def with_letters(colour: str, letters: str) -> Image.Image:
+            """An icon with letters beside it, as many logos are."""
+            image = Image.new("RGBA", (200, 60))
+            ImageDraw.Draw(image).ellipse((0, 0, 59, 59), fill=colour)
+            ImageDraw.Draw(image).rectangle((80, 10, 199, 49), fill=letters)
+            return image
+
+        self.assertTrue(hidden("#0a0c14", with_letters("red", "black")))
+        self.assertTrue(hidden("#0a0c14", with_letters("#1a237e", "#1a237e")))
+        self.assertTrue(hidden("#ffffff", with_letters("red", "white")))
+        self.assertFalse(hidden("#0a0c14", with_letters("red", "white")))
+        self.assertFalse(hidden("#0a0c14", Image.new("RGBA", (80, 50), "black")), "A picture without see-through parts needs no edge")
 
 
 class Screens(unittest.TestCase):
@@ -184,12 +219,12 @@ class OwnPictures(ProjectTest):
             make("custom")
 
 
-class Plymouth(unittest.TestCase):
-    def write(self, splash: Splash) -> tuple[Path, str]:
+class Plymouth(ProjectTest):
+    def write(self, splash: Splash, upside_down: bool = False) -> tuple[Path, str]:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name) / "pi-image"
-        write_theme(splash, path)
+        write_theme(splash, path, upside_down)
         return path, (path / "pi-image.script").read_text()
 
     def test_files(self):
@@ -222,6 +257,32 @@ class Plymouth(unittest.TestCase):
         screen.paste(text, (math.floor((1920 - text.width) / 2 + 0.5), math.floor(1080 * layout.TEXT_CENTRE - text.height / 2 + 0.5)), text)
         furthest = max(high for _, high in ImageChops.difference(screen, splash.screen(7, 1920, 1080, None)).getextrema())
         self.assertLessEqual(furthest, 2)
+
+    def test_upside_down(self):
+        """Real Plymouth, tried by hand, shows exactly the normal screen turned by half a turn."""
+        for theme in ("pulse", "warp"):  # Full colour, and 256 colours
+            splash = make(theme)
+            normal, normal_script = self.write(splash)
+            turned, turned_script = self.write(splash, upside_down=True)
+            self.assertEqual(turned_script, normal_script.replace("upside_down = 0;", "upside_down = 1;"))
+            for path in normal.glob("*.png"):
+                with Image.open(path) as a, Image.open(turned / path.name) as b:
+                    self.assertEqual(a.convert("RGBA").rotate(180).tobytes(), b.convert("RGBA").tobytes(), path.name)
+
+    def test_who_turns_the_screen(self):
+        """At 180 the kernel would turn everything, and then the kiosk and the desktop turn it back."""
+        for rotation, console, side in (("0", None, None), ("90", 1, "right_side_up"), ("180", 2, None), ("270", 3, "left_side_up")):
+            with self.subTest(rotation):
+                boot = self.temporary / rotation / "boot/firmware"
+                boot.mkdir(parents=True)
+                (boot / "cmdline.txt").write_text("root=/dev/sda2 quiet\n")
+                (boot / "config.txt").touch()
+                (self.temporary / "settings").write_text(f"SCREEN_ROTATION={rotation}\n")
+                subprocess.run(["bash", "-e", "01-run.sh"], cwd=ROOT / "builder/stage-custom/00-system", check=True,
+                               env={"PATH": "/usr/bin:/bin", "ROOTFS_DIR": str(self.temporary / rotation), "PREPARED_DIR": str(self.temporary)})
+                words = (boot / "cmdline.txt").read_text().split()
+                self.assertEqual([word for word in words if word.startswith("fbcon")], [f"fbcon=rotate:{console}"] if console else [])
+                self.assertEqual([word.split("=")[-1] for word in words if word.startswith("video")], [side] * 4 if side else [])
 
     def test_without_text_and_bar(self):
         folder, _ = self.write(make("pulse", text="", SPLASH_PROGRESS="0"))

@@ -48,8 +48,8 @@ MAX_ANIMATION_PIXELS = 200_000_000  # All frames together
 SECRETS = [name for name, setting in SETTINGS.items() if setting.kind == "secret"]
 
 # Roughly how much of the SD card the system uses, in megabytes
-SYSTEM_SIZE = {"lite": 2900, "desktop": 5800, "full": 11500}
-KIOSK_SIZE = 690
+SYSTEM_SIZE = {"lite": 2900, "desktop": 5000, "full": 11500}
+KIOSK_SIZE = 750
 CONTAINER_SIZE = 2000  # An app that Docker downloads later, with room for its updates and data
 
 
@@ -89,7 +89,7 @@ def summary(values: Values) -> list[dict]:
 
     network = "Network cable"
     if values["WPA_ESSID"]:
-        network = f"Wi-Fi “{values['WPA_ESSID']}”"
+        network = f"Wi-Fi “{values['WPA_ESSID']}”" + ("" if values["WPA_PASSWORD"] else ", without a password")
     elif values["HOTSPOT_NAME"]:
         network = f"Makes the hotspot “{values['HOTSPOT_NAME']}”"
     access = "Off"
@@ -440,6 +440,8 @@ class Studio:
                 raise Refused(400, f"{SETTINGS[name].label} {problem}")
         if values["SPLASH"] not in THEMES:
             raise Refused(400, "This boot screen has no animation.")
+        if values["SPLASH"] == "custom" and not (self.pictures.find("logo") or self.pictures.find("animation")):
+            raise Refused(422, "Add a logo or an animation, and you see it here.")
         width, still = picture_width(query), query.get("still") == "1"
 
         def draw() -> bytes:

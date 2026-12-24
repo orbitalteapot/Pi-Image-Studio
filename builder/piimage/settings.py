@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .apps import APPS, PRESETS, with_docker
-from .themes import THEMES
+from .themes import THEMES, missing_letters
 
 ZONEINFO = Path("/usr/share/zoneinfo")
 LOCALES = Path("/usr/share/i18n/SUPPORTED")
@@ -127,6 +127,10 @@ def check_wifi_name(value: str) -> str | None:
     return "is too long: Wi-Fi names have at most 32 characters" if len(value.encode()) > 32 else None
 
 
+def check_wifi_password(value: str) -> str | None:
+    return "is still the example value" if value == "yourwifipassword" else WIFI_PASSWORD(value)
+
+
 def check_ip(value: str) -> str | None:
     try:
         ipaddress.IPv4Interface(value)
@@ -165,6 +169,13 @@ def check_text(longest: int) -> Callable[[str], str | None]:
     return check
 
 
+def check_splash_text(value: str) -> str | None:
+    joined = value.replace("\u200d", "")  # Joins emoji, as in a family
+    if problem := check_text(40)(joined):
+        return problem
+    return "has letters that can't be drawn here. Use other letters, or leave it empty" if missing_letters(value) else None
+
+
 def split_list(value: str) -> list[str]:
     return [item for item in re.split(r"[ ,]+", value.strip()) if item]
 
@@ -189,7 +200,7 @@ GROUPS: tuple[Group, ...] = (
             ("full", "Desktop + apps", "Everything, including LibreOffice. Slowest to build"))),
         Setting("ARCH", "Model", "choice", "arm64", base=True, options=(
             ("arm64", "Pi 3, 4, 5, Zero 2 W", "64-bit. Also Pi 400 and 500"),
-            ("armhf", "Pi 1, 2, Zero, Zero W", "32-bit. Works on every model, but apps in Docker need a Pi 2 or newer"))),
+            ("armhf", "Pi 1, 2, Zero, Zero W", "32-bit. Works on every model, but a kiosk, the Chromium browser and apps in Docker need a Pi 2 or newer"))),
         Setting("TARGET_HOSTNAME", "Name on the network", default="raspberrypi", help="You reach your Pi at <name>.local",
                 check=matches(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", "can only contain letters, numbers and dashes, and can't start or end with a dash")),
     )),
@@ -211,7 +222,7 @@ GROUPS: tuple[Group, ...] = (
     )),
     Group("network", "Network", "Leave Wi-Fi empty if you use a network cable", (
         Setting("WPA_ESSID", "Wi-Fi name", check=check_wifi_name),
-        Setting("WPA_PASSWORD", "Wi-Fi password", "secret", check=WIFI_PASSWORD, help="Leave empty for an open network"),
+        Setting("WPA_PASSWORD", "Wi-Fi password", "secret", check=check_wifi_password, help="Leave empty for an open network"),
         switch("WPA_HIDDEN", "The Wi-Fi name is hidden", advanced=True),
         Setting("STATIC_IP", "Fixed IP address", placeholder="192.168.1.50/24", check=check_ip, advanced=True, help="Empty = automatic, which suits most people"),
         Setting("STATIC_GATEWAY", "Router address", placeholder="192.168.1.1", check=check_addresses, advanced=True),
@@ -239,7 +250,7 @@ GROUPS: tuple[Group, ...] = (
             ("text", "Text", "Show all the messages, useful for finding problems"))),
         Setting("SPLASH_COLOR", "Colour", "colour", "#00e5a0", check=COLOUR, help="Also for the welcome text and the desktop"),
         Setting("SPLASH_BACKGROUND", "Background", "colour", "#0a0c14", check=COLOUR),
-        Setting("SPLASH_TEXT", "Text", check=check_text(40), needs=SPLASH_ON, help="Shown under the animation. Empty = no text", placeholder="My Pi"),
+        Setting("SPLASH_TEXT", "Text", check=check_splash_text, needs=SPLASH_ON, help="Shown under the animation. Empty = no text", placeholder="My Pi"),
         switch("SPLASH_PROGRESS", "Progress bar", default="1", needs=SPLASH_ON),
     )),
     Group("look", "Look and feel", "Make it yours after it has started", (
@@ -260,7 +271,7 @@ GROUPS: tuple[Group, ...] = (
                 check=matches("[0-9]{1,3}", "must be a number of minutes, or 0 for never")),
     )),
     Group("kiosk", "Kiosk", "Turn the Pi into a screen that shows one web page", (
-        Setting("KIOSK_URL", "Web page", placeholder="https://example.com", help="Fills the whole screen as soon as the Pi starts. Empty = off", check=check_page),
+        Setting("KIOSK_URL", "Web page", placeholder="https://example.com", help="Fills the whole screen as soon as the Pi starts. Doesn't work on Pi 1, Zero and Zero W. Empty = off", check=check_page),
         Setting("KIOSK_ZOOM", "Zoom", "choice", "1", advanced=True, options=(
             ("1", "100%", ""), ("1.25", "125%", ""), ("1.5", "150%", ""), ("2", "200%", ""), ("3", "300%", ""))),
         switch("KIOSK_CURSOR", "Show the mouse pointer", advanced=True),

@@ -3,6 +3,7 @@ services:
     image: portainer/portainer-ce:lts
     container_name: portainer
     restart: unless-stopped
+    command: --admin-password=${ADMIN_PASSWORD}
     ports:
       - "9443:9443"
     volumes:

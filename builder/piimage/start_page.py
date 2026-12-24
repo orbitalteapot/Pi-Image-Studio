@@ -8,7 +8,7 @@ from string import Template
 
 from .apps import APPS
 from .prepare import make_splash
-from .settings import Values
+from .settings import Values, split_list
 from .splash import SplashError
 from .themes import THEMES
 
@@ -30,8 +30,8 @@ def picture(values: Values, project: Path) -> str:
         return ""
     if not splash:
         return ""
-    data = base64.b64encode(splash.preview(480, 270)).decode()
-    return f'<img class="screen" width="480" height="270" alt="The boot screen of your Pi" src="data:image/webp;base64,{data}">'
+    data = base64.b64encode(splash.preview(960, 540)).decode()
+    return f'<img class="screen" width="960" height="540" alt="The boot screen of your Pi" src="data:image/webp;base64,{data}">'
 
 
 def network_help(values: Values) -> str:
@@ -51,8 +51,11 @@ def login_help(values: Values, host: str) -> str:
         proof = "You need the SSH key you added." if values["PUBKEY_ONLY_SSH"] == "1" else "Use the password you chose. Nothing shows while you type it."
         parts.append(f"<p>On another computer, open Terminal (on Windows: PowerShell) and type:</p><pre>ssh {escape(user)}@{escape(host)}</pre>"
                      f"<p>Answer <b>yes</b> the first time. {proof}</p>")
-    elif not page:
-        parts.append(f"<p>Connect a screen and a keyboard, and log in as {code(user)} with the password you chose. SSH is off.</p>")
+    elif values["IMAGE_TYPE"] == "lite" and "kodi" in split_list(values["APPS"]):
+        parts.append("<p>Kodi starts on the TV. You can't log in on this Pi, because SSH is off. Turn it on and build again if you want to.</p>")
+    else:
+        first = "Connect a keyboard, press Ctrl+Alt+F2," if page else "Connect a screen and a keyboard,"
+        parts.append(f"<p>{first} and log in as {code(user)} with the password you chose. SSH is off.</p>")
     if values["CONNECT_KEY"]:
         parts.append(f"<p>Or open {link('https://connect.raspberrypi.com')} in any browser. "
                      "Your Connect key works once, and only for six hours after you made it, so don't wait too long with the first start.</p>")

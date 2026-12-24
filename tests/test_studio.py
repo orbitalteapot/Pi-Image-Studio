@@ -154,6 +154,11 @@ class SettingsTest(StudioTest):
         megabytes = [self.json("POST", "/api/check", {"values": {"APPS": apps}})["megabytes"] for apps in ("docker", "docker homeassistant")]
         self.assertGreater(megabytes[1], megabytes[0] + 1000)
 
+    def test_summary_tells_when_the_wifi_has_no_password(self):
+        for password, network in (("wifi-secret", "Wi-Fi “Home”"), ("", "Wi-Fi “Home”, without a password")):
+            answer = self.json("POST", "/api/check", {"values": values(WPA_ESSID="Home", WPA_PASSWORD=password)})
+            self.assertIn({"label": "Network", "value": network}, answer["summary"])
+
     def test_a_file_that_cant_be_written_is_explained(self):
         (self.project / "config.env.tmp").mkdir()
         self.assertIn("config.env.tmp", self.json("POST", "/api/save", {"values": values()}, status=500)["error"])
@@ -217,7 +222,7 @@ class PictureTest(StudioTest):
     def test_preview_refuses_nonsense(self):
         for query in ("SPLASH=text", "SPLASH=nope", "SPLASH_COLOR=red", "width=x", "SPLASH_TEXT=" + "x" * 41, "SPLASH_PROGRESS=2"):
             self.assertEqual(self.ask("GET", f"/api/preview.webp?{query}")[0], 400, query)
-        self.assertEqual(self.ask("GET", "/api/preview.webp?SPLASH=custom")[0], 422)
+        self.assertIn("Add a logo", self.json("GET", "/api/preview.webp?SPLASH=custom", status=422)["error"])
 
     def test_a_new_logo_gives_a_new_preview(self):
         path = "/api/preview.webp?SPLASH=orbit&width=160&still=1"

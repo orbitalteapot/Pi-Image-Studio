@@ -42,8 +42,8 @@ APPS: dict[str, App] = {
                      ports=("8384/tcp", "22000/tcp", "22000/udp", "21027/udp"), link="http://{host}:8384"),
     "printer": App("Print server", "Share a USB printer with the whole house", "Server", ("cups", "cups-browsed", "printer-driver-gutenprint"),
                    recommends=True, megabytes=240, only_64bit=True, ports=("631/tcp",), link="http://{host}:631"),
-    "portainer": App("Portainer", "Manage Docker in the browser", "Server", container=True, megabytes=0, ports=("9443/tcp",),
-                     link="https://{host}:9443", usage="Choose a password within five minutes of the first start"),
+    "portainer": App("Portainer", "Manage Docker in the browser", "Server", container=True, password=True, ports=("9443/tcp",),
+                     link="https://{host}:9443", usage="Log in as admin, with the password of your Pi. Your browser warns about the certificate the first time"),
     "uptimekuma": App("Uptime Kuma", "Get a message when a website or device goes down", "Server", container=True, ports=("3001/tcp",),
                       link="http://{host}:3001"),
     # ---- Smart home ----

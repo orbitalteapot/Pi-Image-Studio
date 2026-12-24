@@ -3,10 +3,9 @@
 # it is tried again, also after a restart. What it prints: journalctl -u pi-image-first-boot
 
 # Having a network doesn't mean that names can be looked up yet. And a Pi without a clock
-# battery starts with the wrong time, which breaks https.
-while ((SECONDS < 180)); do
-	timeout 5 getent ahosts deb.debian.org > /dev/null &&
-		[[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break
+# battery starts with the wrong time, which breaks https, so give it a few minutes to fix that.
+until timeout 5 getent ahosts deb.debian.org > /dev/null &&
+	{ [[ $(timedatectl show -p NTPSynchronized --value) == yes ]] || ((SECONDS > 180)); }; do
 	sleep 2
 done
 

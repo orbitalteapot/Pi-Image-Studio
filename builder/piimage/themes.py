@@ -47,9 +47,9 @@ def font(name: str, size: int) -> ImageFont.FreeTypeFont | None:
     return ImageFont.truetype(str(file), size) if file else None
 
 
-# For letters that the wanted font doesn't have: emoji, then Arabic and symbols, then Chinese, Japanese and Korean
+# For letters that the wanted font doesn't have: emoji, then Arabic and symbols, then Chinese and Japanese, then Korean
 EMOJI = "NotoColorEmoji"
-FALLBACKS = (EMOJI, "DejaVuSans-Bold", "DejaVuSans", "NotoSansCJK-Bold", "DroidSansFallbackFull")
+FALLBACKS = (EMOJI, "DejaVuSans-Bold", "DejaVuSans", "DroidSansFallbackFull", "NanumGothicBold")
 SKIN_TONES = range(0x1F3FB, 0x1F400)
 
 
@@ -81,6 +81,11 @@ def writable(text: str) -> str:
         last = last if belongs_to_last(letter) else any(has_letter(name, letter) for name in ("Inter-Bold", *FALLBACKS))
         kept += letter if last else ""
     return " ".join(kept.split())
+
+
+def missing_letters(text: str) -> bool:
+    """Whether some of the text can't be drawn. Without our fonts nobody knows, so then the answer is no."""
+    return font("Inter-Bold", 24) is not None and writable(text) != " ".join(unicodedata.normalize("NFC", text).split())
 
 
 @lru_cache(maxsize=128)
@@ -198,18 +203,44 @@ class Scene:
     def sized_logos(self) -> dict[int, Image.Image]:
         return {}
 
+    @cached_property
+    def logo_is_hidden(self) -> bool:
+        """Whether a good part of a see-through logo looks nearly the same as the background."""
+        if self.logo.getchannel("A").getextrema()[0] == 255:
+            return False
+        seen = [(count, colour[:3]) for count, colour in self.logo.resize((64, 64)).getcolors(64 * 64) if colour[3] > 127]
+
+        def difference(colour: Colour) -> float:
+            # Like in is_dark: a little blue on black is hard to see
+            return math.sqrt(sum(part * (a - b) ** 2 for part, a, b in zip((0.299, 0.587, 0.114), colour, self.background)))
+
+        return sum(count for count, colour in seen if difference(colour) < 45) > 0.2 * sum(count for count, _ in seen)
+
     def place_logo(self, image: Image.Image, width: float, zoom: float = 1.0, y: float = 0.5) -> bool:
-        """Draws the user's logo, if there is one. A wide logo may be wider, or it would look small."""
+        """Draws the user's logo, if there is one. A wide logo may be wider, or nobody could read it."""
         if self.logo is None:
             return False
         box = max(1, round(self.px * width * zoom))
         if box not in self.sized_logos:
-            ratio = min(box * min(1.35, 0.9 / width) / self.logo.width, box / self.logo.height)
+            ratio = min(box * min(max(1.35, 0.55 / width), 0.9 / width) / self.logo.width, box / self.logo.height)
             size = max(1, round(self.logo.width * ratio)), max(1, round(self.logo.height * ratio))
             self.sized_logos[box] = self.logo.resize(size, Image.Resampling.LANCZOS)
         logo = self.sized_logos[box]
-        image.paste(logo, ((self.px - logo.width) // 2, round(self.px * y - logo.height / 2)), logo)
+        place = (self.px - logo.width) // 2, round(self.px * y - logo.height / 2)
+        if image.mode == "RGB" and self.logo_is_hidden:  # Glitch draws its own edges, on a transparent image
+            edge = Image.new("L", image.size)
+            edge.paste(logo.getchannel("A"), place)
+            edge = edge.filter(ImageFilter.GaussianBlur(self.px * 0.006)).point([min(255, value * 2) for value in range(256)])
+            image.paste(self.light, (0, 0), edge)
+        image.paste(logo, place, logo)
         return True
+
+    def clear_middle(self, image: Image.Image, radius: float) -> None:
+        """Makes room for the logo where a theme draws in the middle too."""
+        if self.logo is not None:
+            shade = Image.new("L", image.size)
+            self.dot(ImageDraw.Draw(shade), 0.5, 0.5, radius, 235)
+            image.paste(self.background, (0, 0), shade.filter(ImageFilter.GaussianBlur(self.px * 0.04)))
 
     def finish(self, image: Image.Image) -> Image.Image:
         return image.resize((self.size, self.size), Image.Resampling.LANCZOS)
@@ -236,7 +267,8 @@ def orbit(s: Scene, t: float) -> Image.Image:
         return 0.5 + x * math.cos(tilt) - y * math.sin(tilt), 0.5 + x * math.sin(tilt) + y * math.cos(tilt)
 
     breath = 0.078 + 0.006 * math.sin(TAU * t)
-    s.dot(light, 0.5, 0.5, breath * 1.4, s.beam(s.colour, 0.7))
+    if s.logo is None:
+        s.dot(light, 0.5, 0.5, breath * 1.4, s.beam(s.colour, 0.7))
     for n, (a, b, tilt, turns, colour) in enumerate(paths):
         s.dot(light, *point(a, b, tilt, TAU * (t * turns + n / 3)), 0.035, s.beam(colour, 0.6))
     image = s.glow(s.canvas(), layer, 0.035)
@@ -292,7 +324,8 @@ def pulse(s: Scene, t: float) -> Image.Image:
     beat = 1 + 0.07 * math.exp(-7 * t) * (1 - math.exp(-40 * t))
     # How much life is left in each wave, and how far it has come
     waves = [(1 - k, 0.08 + 0.41 * (1 - (1 - k) ** 1.8)) for k in ((t + i) / 5 for i in range(4, -1, -1))]
-    s.dot(light, 0.5, 0.5, 0.12 * beat, s.beam(s.colour, 0.75))
+    if s.logo is None:
+        s.dot(light, 0.5, 0.5, 0.12 * beat, s.beam(s.colour, 0.75))
     for life, radius in waves:
         light.ellipse(s.at((0.5 - radius,) * 2, (0.5 + radius,) * 2), outline=s.beam(s.colour, 0.75 * life**2), width=round(0.022 * s.px))
     image = s.canvas()
@@ -324,8 +357,8 @@ def berry(s: Scene, t: float) -> Image.Image:
     draw = ImageDraw.Draw(image)
     for x, y, r, shine in beads:
         s.dot(draw, x, y, r, mix(s.colour, BLACK, 0.45))
-        for i in range(8):
-            k = i / 7
+        for i in range(24):
+            k = i / 23
             s.dot(draw, x - 0.012 * k, y - 0.004 - 0.014 * k, r * (0.9 - 0.6 * k), mix(mix(s.colour, BLACK, 0.2 * (1 - k)), WHITE, k * (0.14 + 0.36 * shine)))
         s.dot(draw, x - 0.019, y - 0.023, r * 0.17, mix(s.colour, WHITE, 0.55 + 0.45 * shine))
 
@@ -598,6 +631,7 @@ def warp(s: Scene, t: float) -> Image.Image:
         if k > 0.35:
             light.line(s.at(*line), fill=s.beam(colour, 0.7 * strength), width=round(0.02 * s.px * k))
     image = s.glow(image, layer, 0.02)
+    s.clear_middle(image, 0.24)
     s.place_logo(image, 0.3, 1 + 0.03 * math.sin(TAU * t))
     return s.finish(image)
 
@@ -636,11 +670,8 @@ def matrix(s: Scene, t: float) -> Image.Image:
             if strength > 0.55:
                 layer.paste(s.beam(colour, edge * 0.8 * min(1.0, strength)), place, mask)
     image = s.glow(image, layer, 0.012)
-    if s.logo is not None:
-        shade = Image.new("L", image.size)
-        s.dot(ImageDraw.Draw(shade), 0.5, 0.5, 0.27, 235)
-        image.paste(s.background, (0, 0), shade.filter(ImageFilter.GaussianBlur(s.px * 0.04)))
-        s.place_logo(image, 0.36)
+    s.clear_middle(image, 0.27)
+    s.place_logo(image, 0.36)
     return s.finish(image)
 
 
@@ -653,8 +684,9 @@ def terminal(s: Scene, t: float) -> Image.Image:
     for i, colour in enumerate((s.colour, s.second, s.light)):
         s.dot(draw, 0.075 + i * 0.038, 0.208, 0.011, s.shade(colour, 0.8))
 
-    lines = [("$ boot " + (s.text[:16] or "raspberrypi"), s.light), ("[ ok ] kernel", s.colour), ("[ ok ] storage", s.colour), ("[ ok ] network", s.colour),
-             ("$ ready", s.light)]
+    # Plays several times while the Pi starts, so nothing here may look like the beginning or the end
+    lines = [("$ " + (s.text[:20] or "raspberrypi"), s.light), ("[ ok ] kernel", s.colour), ("[ ok ] storage", s.colour), ("[ ok ] network", s.colour),
+             ("[ .. ] services", s.light)]
     typed, fade = math.floor(min(1.0, t / 0.72) * sum(len(line) for line, _ in lines)), 1 - ease((t - 0.92) / 0.08)
     x, y, height = 0.075, 0.315, 0.062
     for line, colour in lines:
@@ -664,7 +696,7 @@ def terminal(s: Scene, t: float) -> Image.Image:
             place, faded = (round(0.075 * p), round((y - height * 0.9) * p)), text.getchannel("A").point([round(value * fade) for value in range(256)])
             image.paste(text, place, faded)
             layer.paste(s.beam(colour, 0.5), place, faded)
-            x, cursor = 0.075 + text.width / p + 0.012, y
+            x = 0.075 + text.width / p + 0.012
         if typed <= len(line):
             break
         typed, y = typed - len(line), y + 0.107

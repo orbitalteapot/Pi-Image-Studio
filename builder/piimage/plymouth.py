@@ -22,9 +22,11 @@ from .themes import BLACK, WHITE, mix
 # nothing has to be resized there. Small touchscreens get their own smaller set,
 # because Plymouth makes ugly edges when it shrinks a picture a lot. The themes
 # have 30 to 90 frames, which is 8 to 80 MB of memory until the desktop or login
-# appears. On larger screens the script stops enlarging at MEMORY.
+# appears. On larger screens the script stops enlarging at MEMORY. Only a Pi 4 or
+# newer can show 4K, and those have at least 1 GB.
 ART_SCREENS = (600, 1080)
 MEMORY = 140_000_000
+MEMORY_4K = 300_000_000
 # Text and bar are tiny files, so they are drawn sharp for all common screens
 LINE_SCREENS = (480, 600, 720, 1080, 1440, 2160)
 # Full colour looks best in soft light. Themes that would get larger than this
@@ -58,9 +60,19 @@ fun resize(image, width) {
   return image.Scale(width, Math.Max(1, round(image.GetHeight() * width / image.GetWidth())));
 }
 
-fun centre(sprite, image, x, y, z) {
+# For a screen that hangs upside down, the pictures are upside down already.
+# Here their places move to the opposite side.
+fun place(sprite, image, x, y, z) {
+  if (upside_down) {
+    x = 2 * screen.x + screen.w - x - image.GetWidth();
+    y = 2 * screen.y + screen.h - y - image.GetHeight();
+  }
   sprite.SetImage(image);
-  sprite.SetPosition(round(screen.x + x - image.GetWidth() / 2), round(screen.y + y - image.GetHeight() / 2), z);
+  sprite.SetPosition(x, y, z);
+}
+
+fun centre(sprite, image, x, y, z) {
+  place(sprite, image, round(screen.x + x - image.GetWidth() / 2), round(screen.y + y - image.GetHeight() / 2), z);
 }
 
 # Reads a picture that exists for several screens, and makes it fit this one
@@ -82,7 +94,9 @@ fun choose_size() {
   while (art[i + 1] && animation.wanted > art[i].size * 1.05) i++;
   animation.art = art[i];
   animation.scale = animation.wanted / animation.art.size;
-  animation.largest = Math.Max(1, Math.Sqrt(memory / (count * 4 * animation.art.w * animation.art.h)));
+  local.limit = memory;
+  if (screen.w * screen.h > 4000000) limit = memory_4k;
+  animation.largest = Math.Max(1, Math.Sqrt(limit / (count * 4 * animation.art.w * animation.art.h)));
   if (animation.scale > animation.largest) animation.scale = animation.largest;
   # So close that nobody sees the difference, and it stays sharp
   if (Math.Abs(animation.scale - 1) < 0.02) animation.scale = 1;
@@ -99,8 +113,7 @@ fun refresh() {
     local.image = Image("frame-" + animation.art.screen + "-" + i + ".png");
     animation.frames[i] = resize(image, round(image.GetWidth() * animation.scale));
   }
-  animation.sprite.SetImage(animation.frames[i]);
-  animation.sprite.SetPosition(animation.x, animation.y, 1);
+  place(animation.sprite, animation.frames[i], animation.x, animation.y, 1);
   animation.next = (i + 1) % count;
 }
 Plymouth.SetRefreshFunction(refresh);
@@ -120,9 +133,10 @@ fun draw_bar() {
   local.w = round(bar.w * bar.value);
   if (w == bar.shown || w < 1) return;
   bar.shown = w;
-  bar.fill.SetImage(bar.full.Crop(0, 0, w, bar.h));
-  bar.fill.SetPosition(bar.x, bar.y, 3);
-  bar.tip.SetPosition(round(bar.x + w - bar.tip_size / 2), round(bar.y + (bar.h - bar.tip_size) / 2), 4);
+  local.start = 0;
+  if (upside_down) start = bar.w - w;
+  place(bar.fill, bar.full.Crop(start, 0, w, bar.h), bar.x, bar.y, 3);
+  place(bar.tip, bar.tip_image, round(bar.x + w - bar.tip_size / 2), round(bar.y + (bar.h - bar.tip_size) / 2), 4);
 }
 
 # Plymouth's own estimate expects 60 seconds until it has seen a start, so the
@@ -154,6 +168,7 @@ fun write(sprite, words, y) {
   local.image = Image.Text(words, ink.r, ink.g, ink.b, 1, "Sans " + Math.Max(9, round(screen.h * letters * 0.65)), "center");
   if (!image) return;
   if (image.GetWidth() > screen.w * 0.95) image = resize(image, round(screen.w * 0.95));
+  if (upside_down) image = image.Rotate(Math.Pi);
   centre(sprite, image, screen.w / 2, screen.h * y, 5);
   sprite.SetOpacity(1);
 }
@@ -200,12 +215,9 @@ fun arrange() {
   bar.h = bar.full.GetHeight();
   bar.x = round(screen.x + (screen.w - bar.w) / 2);
   bar.y = round(screen.y + screen.h * bar_centre - bar.h / 2);
-  bar.track.SetImage(line_image("track", bar_widest));
-  bar.track.SetPosition(bar.x, bar.y, 2);
-  image = line_image("tip", 1);
-  bar.tip_size = image.GetWidth();
-  bar.tip.SetImage(image);
-  bar.tip.SetPosition(-1000, -1000, 4);
+  place(bar.track, line_image("track", bar_widest), bar.x, bar.y, 2);
+  bar.tip_image = line_image("tip", 1);
+  bar.tip_size = bar.tip_image.GetWidth();
   bar.shown = -1;
   draw_bar();
 }
@@ -214,27 +226,31 @@ Plymouth.SetDisplayHotplugFunction(arrange);
 """
 
 
-def write_theme(splash: Splash, folder: Path) -> None:
-    """Fills folder, which becomes /usr/share/plymouth/themes/pi-image in the image."""
+def write_theme(splash: Splash, folder: Path, upside_down: bool = False) -> None:
+    """Fills folder, which becomes /usr/share/plymouth/themes/pi-image in the image.
+    upside_down is for a screen that hangs upside down. Plymouth can only turn the picture itself when the
+    kernel is told about it (00-system), and at 180 degrees that turns the text, kiosk and desktop twice."""
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     # Plymouth makes colours a tiny bit darker when it resizes a picture. The background
     # is transparent in the files, so that no faint box shows around them.
     background = splash.scene.background
-    boxes = write_frames(splash, folder)
+    boxes = write_frames(splash, folder, upside_down)
 
     for height in LINE_SCREENS:
         if text := splash.text_image(height):
-            text.save(folder / f"text-{height}.png", transparency=background)
+            save(text, folder / f"text-{height}.png", upside_down, transparency=background)
         if splash.progress:
             for name, image in zip(("track", "bar", "tip"), splash.bar_images(height)):
-                image.save(folder / f"{name}-{height}.png", **({} if name == "tip" else {"transparency": background}))
+                save(image, folder / f"{name}-{height}.png", upside_down, **({} if name == "tip" else {"transparency": background}))
 
     scene = splash.scene
     numbers = {
         "fps": round(splash.fps, 2),
         "count": splash.frame_count,
         "memory": MEMORY,
+        "memory_4k": MEMORY_4K,
+        "upside_down": int(upside_down),
         "art_height": layout.ART_HEIGHT,
         "art_widest": layout.ART_WIDEST,
         "art_centre": layout.ART_CENTRE,
@@ -264,7 +280,11 @@ def art_size(height: int) -> int:
     return round(height * layout.ART_HEIGHT)
 
 
-def write_frames(splash: Splash, folder: Path) -> list[tuple[int, int, int, int]]:
+def save(image: Image.Image, path: Path, upside_down: bool, **options) -> None:
+    (image.transpose(Image.Transpose.ROTATE_180) if upside_down else image).save(path, **options)
+
+
+def write_frames(splash: Splash, folder: Path, upside_down: bool) -> list[tuple[int, int, int, int]]:
     """Saves all frames, and returns which part of the picture they show."""
     background = splash.scene.background
     # Steps of 3 instead of 1 in every colour can't be seen, but make the files a third
@@ -280,17 +300,17 @@ def write_frames(splash: Splash, folder: Path) -> list[tuple[int, int, int, int]
         sets[height] = [frame.crop(box) for frame in frames]
         boxes.append(box)
 
-    def save() -> int:
+    def save_all() -> int:
         paths = [folder / f"frame-{height}-{number}.png" for height, frames in sets.items() for number in range(len(frames))]
         for path, frame in zip(paths, (frame for frames in sets.values() for frame in frames)):
-            frame.save(path, transparency=0 if frame.mode == "P" else background)
+            save(frame, path, upside_down, transparency=0 if frame.mode == "P" else background)
         return sum(path.stat().st_size for path in paths)
 
-    if save() > LARGEST:
+    if save_all() > LARGEST:
         palette = shared_palette(sets[ART_SCREENS[-1]], background)
         for height, frames in sets.items():
             sets[height] = [frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames]
-        save()
+        save_all()
     return boxes
 
 

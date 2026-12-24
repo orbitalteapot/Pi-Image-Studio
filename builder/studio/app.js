@@ -5,7 +5,8 @@ import * as field from "./fields.js";
 import { draw, isMoving, onMotionChange, picturesChanged, setMoving, showMonitor, smallPicture, splashUrl } from "./preview.js";
 import { $, api, debounce, h, markCurrent, remember, remembered, toast } from "./tools.js";
 
-const SECTION_NOTES = { boot: "What the Pi shows while it starts. The preview shows exactly what you get" };
+const SECTION_NOTES = { boot: "What the Pi shows while it starts. The preview shows what you get" };
+const LAST_BUILD = { done: "Show your finished image", failed: "Show why the build failed" };
 const CARDS = [8, 16, 32, 64, 128];
 // These mean nothing until the other one is filled in
 const FOLLOWS = {
@@ -58,7 +59,9 @@ async function matchRegion(country) {
   } catch { /* Not a country yet */ }
 }
 
-const isUsed = ({ needs }) => !needs || needs[1].includes(values[needs[0]]);
+// Without an animation or a desktop nothing has this background. A half-typed colour stays visible, because it's a problem
+const hasBackground = () => values.IMAGE_TYPE !== "lite" || !isColour(values.SPLASH_BACKGROUND) || !["default", "text"].includes(values.SPLASH);
+const isUsed = ({ name, needs }) => (!needs || needs[1].includes(values[needs[0]])) && (name !== "SPLASH_BACKGROUND" || hasBackground());
 // A value that you did fill in stays visible, because it can have a problem
 const isShown = (setting) => isUsed(setting) && (!(setting.name in FOLLOWS) || values[FOLLOWS[setting.name]] !== "" || values[setting.name] !== setting.default);
 const isDirty = () => JSON.stringify(values) !== saved;
@@ -87,7 +90,7 @@ const check = debounce(async () => {
     const answer = await api("api/check", { values }, { signal: checking.signal });
     problems = answer.problems;
     $("summary").replaceChildren(...answer.summary.flatMap(({ label, value }) => [h("dt", {}, label), h("dd", {}, value)]));
-    const card = CARDS.find((gigabytes) => answer.megabytes * 1.25 < gigabytes * 930);
+    const card = CARDS.find((gigabytes) => answer.megabytes + 4000 < gigabytes * 930); // Room for updates and files
     $("size").textContent = `About ${(answer.megabytes / 1000).toFixed(1)} GB. Use a card of ${card} GB or more`;
     showProblems();
     trouble("");
@@ -125,15 +128,17 @@ function showProblems() {
 
 function jumpTo(name) {
   touched.add(name);
-  if (location.hash === "#build") history.replaceState(null, "", "#");
+  if (location.hash === "#build") history.replaceState(null, "", "#settings");
   $("problems").hidePopover();
   showPage();
   showProblems();
   const { row } = settings.get(name);
   const folded = row.closest("details");
   if (folded) folded.open = true;
-  row.scrollIntoView({ block: "center" });
-  const input = row.querySelector("input:not([type=file]):not(:disabled)") ?? row;
+  // Pictures and apps can be taller than the window. Then go to the app that can't stay, or to the message
+  const wrong = row.querySelector(".unavailable input:checked");
+  (wrong ?? (row.offsetHeight > innerHeight / 2 ? row.querySelector(".problem") : row)).scrollIntoView({ block: "center" });
+  const input = wrong ?? row.querySelector("input:checked:enabled") ?? row.querySelector("input:not([type=file]):enabled") ?? row;
   input.focus({ preventScroll: true });
   if (input.type === "text") input.select();
 }
@@ -144,6 +149,8 @@ function showDock() {
   $("problems-button").textContent = total === 1 ? "1 thing left to do" : `${total} things left to do`;
   $("ready").hidden = Boolean(total);
   $("ready").textContent = running ? "Building" : "Ready to build";
+  $("last-build").hidden = running || !(data.build.state in LAST_BUILD);
+  $("last-build").textContent = LAST_BUILD[data.build.state] ?? "";
   $("save").disabled = !canSave();
   $("save").textContent = canSave() ? "Save" : "Saved";
   const label = running ? `Show the build, ${build.progressText()}` : "Build image";
@@ -171,6 +178,8 @@ async function save() {
 
 async function buildImage() {
   if (build.isRunning()) return void (location.hash = "#build");
+  if ($("go").disabled) return; // "Try again" also comes here, and can be pressed twice
+  $("toast").classList.remove("shown"); // Undo is too late now
   $("go").disabled = true;
   try {
     if (await save()) {
@@ -240,8 +249,8 @@ function splashField(setting, changed) {
     return h("label", { class: "theme", title: help }, input, frame, h("span", {}, label));
   });
   const drops = [
-    ownPicture("logo", "Your logo", "PNG, JPG, WebP or SVG. Most animations put it in the middle", ".png,.jpg,.jpeg,.webp,.svg", () => chooseView("boot")),
-    ownPicture("animation", "Your own animation", "GIF, WebP or animated PNG", ".gif,.webp,.png,.apng", () => apply({ SPLASH: "custom" })),
+    ownPicture("logo", "Your logo", "PNG, JPG, WebP or SVG. A see-through background looks best. Not shown in Berry, Teapot and Terminal", ".png,.jpg,.jpeg,.webp,.svg", () => chooseView("boot")),
+    ownPicture("animation", "Your own animation", "GIF, WebP or animated PNG. Square ones look largest. Only the first 9 seconds are used", ".gif,.webp,.png,.apng", () => apply({ SPLASH: "custom" })),
   ];
   const zones = h("div", { class: "drops" }, ...drops);
   return {
@@ -412,8 +421,9 @@ function chooseView(name) {
 
 function showPreview() {
   showMonitor({ ...values, ...drawn }, view());
-  const user = values.FIRST_USER_NAME || "you", inside = values.IMAGE_TYPE !== "lite";
-  let text = values.AUTOLOGIN === "1" ? `Then ${user} is logged in automatically` : "Then you log in";
+  const inside = values.IMAGE_TYPE !== "lite";
+  let text = values.AUTOLOGIN === "1" ? `Then ${values.FIRST_USER_NAME || "you"} is logged in automatically` : "Then you log in";
+  if (build.kodiStarts(values)) text = "Then Kodi opens";
   if (inside && values.AUTOLOGIN === "1") text = "Then the desktop opens";
   if (values.KIOSK_URL) text = `Then ${values.KIOSK_URL.replace(/^https?:\/\//, "")} fills the screen`;
   $("next").textContent = view() === "desktop" ? "A sketch of the desktop with your choices" : text;
@@ -457,13 +467,13 @@ function showAppearance(name) {
 let onBuildPage = null;
 function showPage() {
   const building = location.hash === "#build" && data.build.state !== "idle";
-  if (location.hash === "#build" && !building) history.replaceState(null, "", "#");
+  if (location.hash === "#build" && !building) history.replaceState(null, "", "#settings");
   $("settings").hidden = $("dock").hidden = building;
   $("build").hidden = !building;
   if (building === onBuildPage) return;
   if (onBuildPage !== null || building) scrollTo({ top: 0, behavior: "instant" });
   onBuildPage = building;
-  if (building) build.focusTitle();
+  if (building) build.shown();
   else if (!build.isRunning()) document.title = "Pi Image Studio";
 }
 
@@ -498,8 +508,9 @@ async function open() {
   chooseView("boot");
   refresh();
 
-  build.setUp(data.apps, (state) => { data.build.state = state; showDock(); });
-  if (data.build.state === "running" && !location.hash) location.hash = "#build";
+  build.setUp(data.apps, buildImage, (state) => { data.build.state = state; showDock(); });
+  // You may have closed the page during the build, and come back for the result
+  if (["running", "done", "failed"].includes(data.build.state) && !location.hash) history.replaceState(null, "", "#build");
   if (data.build.state !== "idle") build.follow();
   showPage();
 }

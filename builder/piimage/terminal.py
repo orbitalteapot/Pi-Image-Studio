@@ -190,7 +190,10 @@ def ask_wifi(values: Values, new: bool) -> None:
         wrong("Type the name of your network, exactly as you see it on your phone.")
     if values["WPA_ESSID"] != before:
         values["WPA_PASSWORD"] = ""
-    ask_secret("WPA_PASSWORD", "Wi-Fi password", values)
+    while True:
+        ask_secret("WPA_PASSWORD", "Wi-Fi password", values)
+        if values["WPA_PASSWORD"] or yes_no("You typed no password. Is it an open network?", False):
+            return
 
 
 def ask_splash(values: Values, project: Path) -> None:

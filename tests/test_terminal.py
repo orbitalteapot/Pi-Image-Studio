@@ -49,7 +49,7 @@ class Wizard(ProjectTest):
 
     def test_another_wifi_network_needs_another_password(self):
         before = values(WPA_ESSID="Home", WPA_PASSWORD="hunter22")
-        found = self.ask(before, False, ["", "", "", "", "", "", "Cafe", "", "", ""], ["", ""])
+        found = self.ask(before, False, ["", "", "", "", "", "", "Cafe", "y", "", "", ""], ["", ""])
         self.assertEqual((found["WPA_ESSID"], found["WPA_PASSWORD"]), ("Cafe", ""))
 
     def test_mistakes_in_config_env_can_be_repaired(self):

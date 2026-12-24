@@ -42,7 +42,7 @@ jobs:
       - name: Start Studio
         run: |
           docker compose up --detach
-          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080 | grep "Pi Image Studio"
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080 | grep "Pi Image Studio"
 
   # Builds a real image. Start it from the Actions tab before updating pi-gen.
   image:

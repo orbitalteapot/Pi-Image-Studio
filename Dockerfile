@@ -8,7 +8,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         arch-test bc ca-certificates curl debootstrap dosfstools e2fsprogs fdisk file git gpg \
         kmod libcap2-bin parted pigz qemu-user quilt rsync udev xxd xz-utils zerofree zip \
-        fonts-dejavu-core fonts-droid-fallback fonts-inter fonts-jetbrains-mono fonts-noto-color-emoji locales openssl python3 python3-pil tzdata xkb-data \
+        fonts-dejavu-core fonts-droid-fallback fonts-inter fonts-jetbrains-mono fonts-nanum \
+        fonts-noto-color-emoji locales openssl python3 python3-pil tzdata xkb-data \
     && rm -rf /var/lib/apt/lists/*
 
 # pi-gen is pinned so that a build that works today still works tomorrow. The packages inside

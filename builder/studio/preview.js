@@ -65,10 +65,12 @@ let wanted = "", standing = null;
 function stand(url) {
   wanted = url;
   standing ??= (async () => {
+    await null; // Otherwise "standing = null" can run before standing gets its value
     let done;
     while (done !== wanted) {
       done = wanted;
       if (done) await load($("picture"), done).then(() => problem("")).catch(report);
+      else problem("");
     }
     standing = null;
   })();
@@ -101,7 +103,7 @@ export function showMonitor(values, view) {
   $("messages").textContent = BOOT_MESSAGES.replaceAll("{host}", values.TARGET_HOSTNAME);
   $("picture").alt = desktop ? "Preview of the desktop" : animated ? "Preview of the boot animation" : "";
   if (desktop) showDesktop(values);
-  else $("screen").style.backgroundColor = values.SPLASH_BACKGROUND;
+  else $("screen").style.backgroundColor = values.SPLASH === "text" ? "#000" : values.SPLASH_BACKGROUND;
 
   let url = "", first = "";
   if (!desktop && animated) {
@@ -115,7 +117,6 @@ export function showMonitor(values, view) {
   shown = `${url} ${first}`;
   request.abort();
   request = new AbortController();
-  if (!first) problem("");
   stand(first);
   const moving = Boolean(url) && isMoving();
   $("screen").classList.toggle("busy", moving);

@@ -207,7 +207,7 @@ export function dropZone({ label, help, accept, upload, remove }) {
       zone.classList.remove("failed");
       zone.classList.toggle("present", present);
       zone.querySelector("svg").replaceWith(icon(present ? "check" : "add"));
-      status.textContent = present ? "Added. Drop another one to replace it" : help;
+      status.textContent = present ? "Added. Choose another one to replace it" : help;
       bin.hidden = !present;
     },
   };

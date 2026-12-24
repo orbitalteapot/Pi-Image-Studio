@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts the screen (cage) and runs the browser in it. Used by pi-kiosk.service.
 
-export XKB_DEFAULT_MODEL="$XKBMODEL" XKB_DEFAULT_LAYOUT="$XKBLAYOUT"
+# From /etc/default/keyboard. With an empty model or layout, no key works at all.
+export XKB_DEFAULT_MODEL="${XKBMODEL:-pc105}" XKB_DEFAULT_LAYOUT="${XKBLAYOUT:-us}"
 export XKB_DEFAULT_VARIANT="$XKBVARIANT" XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
 
 # Without this, cage doesn't start when no keyboard, mouse or touchscreen is connected
@@ -23,8 +24,12 @@ fi
 # still connecting, or a certificate error while the clock isn't set. After about two
 # minutes it opens anyway, so the browser can show what is wrong.
 wait_for_page() {
+	# Whoever tells the browser to accept any certificate doesn't have to wait for a good one
+	insecure=
+	case $KIOSK_FLAGS in *--ignore-certificate-errors*) insecure=--insecure ;; esac
 	for _ in $(seq 60); do
-		case $(curl -gsLo /dev/null --connect-timeout 5 --max-time 10 -w '%{http_code}' "$KIOSK_URL") in
+		# shellcheck disable=SC2086 # Without the option there is no word at all
+		case $(curl $insecure -gsLo /dev/null --connect-timeout 5 --max-time 10 -w '%{http_code}' "$KIOSK_URL") in
 			000 | 502 | 503 | 504) sleep 2 ;;
 			*) break ;;
 		esac
@@ -33,4 +38,5 @@ wait_for_page() {
 }
 case $KIOSK_URL in http://* | https://*) wait_for_page & ;; esac
 
-exec cage -- /usr/local/lib/pi-kiosk/browser
+# -s: Ctrl+Alt+F2 opens a text login, and Ctrl+Alt+F1 goes back to the page
+exec cage -s -- /usr/local/lib/pi-kiosk/browser

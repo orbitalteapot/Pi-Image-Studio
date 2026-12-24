@@ -153,11 +153,11 @@ class Base:
 
     def clean(self) -> None:
         """Removes the stages that aren't finished, or belong to other settings."""
+        self.save()  # First, so the next build finishes the job when this is stopped halfway
         for folder in (WORK / "build").glob("*"):
             number = re.fullmatch(r"stage(\d)", folder.name)
             if folder != self.file and not (number and int(number[1]) < self.finished):
                 shutil.rmtree(folder) if folder.is_dir() and not folder.is_symlink() else folder.unlink()
-        self.save()
 
     def finish(self, number: int) -> None:
         if number == self.finished:
@@ -199,6 +199,12 @@ def pigen_environment(values: Values, project: Path, image_name: str, commit: st
 def choose_stages(pigen: Path, stages: int, finished: int) -> None:
     for old in pigen.glob("stage*/SKIP"):
         old.unlink()
+    for old in pigen.glob("stage*/00-apt-update"):
+        shutil.rmtree(old)
+    if 0 < finished < stages:  # The saved package lists may be days old, and name files that are gone
+        update = pigen / f"stage{finished}/00-apt-update"
+        update.mkdir()
+        (update / "00-run-chroot.sh").write_text("apt-get -o Acquire::Retries=3 update\n")
     for number in range(stages):
         (pigen / f"stage{number}/SKIP_IMAGES").touch()
         if number < finished:

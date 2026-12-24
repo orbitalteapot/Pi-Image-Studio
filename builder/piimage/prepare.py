@@ -24,7 +24,7 @@ COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-co
 # Extra packages for a setting: (is it on?, packages)
 FEATURES = (
     (lambda v: v["SPLASH"] in THEMES, "plymouth plymouth-label"),
-    (lambda v: v["KIOSK_URL"], "cage chromium wlr-randr curl fonts-liberation"),
+    (lambda v: v["KIOSK_URL"], "cage chromium wlr-randr curl fonts-liberation fonts-noto-color-emoji fonts-droid-fallback fonts-noto-core polkitd"),
     (lambda v: v["FIREWALL"] == "1", "ufw"),
     (lambda v: v["FAIL2BAN"] == "1", "fail2ban"),
     (lambda v: v["AUTO_UPDATES"] == "1", "unattended-upgrades"),
@@ -238,7 +238,7 @@ def write_rootfs(values: Values, project: Path, apps: list[str], root: Path) -> 
         from .plymouth import write_theme
         folder = root / "usr/share/plymouth/themes/pi-image"
         make_folders(folder)
-        write_theme(splash, folder)
+        write_theme(splash, folder, upside_down=values["SCREEN_ROTATION"] == "180")
 
     if values["WALLPAPER"] in ("match", "custom") and values["IMAGE_TYPE"] != "lite":
         write_wallpaper(values, project, root / "usr/share/pi-image/wallpaper")

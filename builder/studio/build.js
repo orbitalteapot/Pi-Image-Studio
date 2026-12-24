@@ -7,14 +7,18 @@ const page = $("build");
 let state = "idle", steps = [], current = null, notes = [], built = {}, result = null;
 let opened = 0, lost = false; // When this page got its first answer, and if Studio has gone
 let started = 0, ended = 0, clock = 0; // Seconds on Studio's clock, which can differ from the browser's
-let source, apps = [], onState = () => {};
+let source, apps = [], tryAgain, onState = () => {};
 let log, bar, percent, left, list, title, noteList, stopButton, tellMe;
 
+/** Without a desktop, Kodi takes the whole screen, so nobody can log in there. */
+export const kodiStarts = (values) => values.IMAGE_TYPE === "lite" && values.APPS.split(/[ ,]+/).includes("kodi");
 export const isRunning = () => state === "running";
 export const progressText = () => `${Math.floor(progress().done * 100)}%`;
 
-export function setUp(allApps, changed) {
+/** tryAgain saves the settings and starts the build. */
+export function setUp(allApps, startAgain, changed) {
   apps = allApps;
+  tryAgain = startAgain;
   onState = changed;
   setInterval(() => { if (state === "running") showProgress(); }, 1000);
 }
@@ -157,7 +161,7 @@ function buildPage() {
     h("div", { class: "building" },
       title, h("p", { class: "lead" }, "You can close this page. Leave the terminal window open and the computer awake."),
       h("div", { class: "meter" }, percent, left), bar, noteList, list,
-      h("div", { class: "buttons" }, stopButton, tellMe, h("a", { class: "button quiet", href: "#" }, "Back to the settings")),
+      h("div", { class: "buttons" }, stopButton, tellMe, h("a", { class: "button quiet", href: "#settings" }, "Back to the settings")),
       logDetails()));
 }
 
@@ -178,13 +182,13 @@ function askToStop() {
 function finish(justNow) {
   const headings = { done: "Your image is ready", failed: "The build didn't work", stopped: "The build was stopped" };
   if (!headings[state]) return;
-  document.title = `${headings[state]} · Pi Image Studio`;
   if (justNow && document.hidden && "Notification" in window && Notification.permission === "granted") {
     new Notification(headings[state], { body: state === "done" ? `output/${result.image}` : "Open Studio to see what happened.", icon: "favicon.svg" });
   }
   log ??= h("pre", { tabindex: "0", "aria-label": "Log" });
   bar ??= pins();
   title = h("h1", { tabindex: "-1" }, headings[state]);
+  if (justNow || !page.hidden) document.title = `${headings[state]} · Pi Image Studio`;
   setPins(state === "done" ? 1 : 0);
   page.replaceChildren(h("div", { class: "building" }, title, ...(state === "done" ? donePage() : problemPage())));
   if (justNow && page.hidden) toast(`${headings[state]}.`, "Show", () => { location.hash = "#build"; });
@@ -192,14 +196,15 @@ function finish(justNow) {
 }
 
 function problemPage() {
-  const again = h("button", { type: "button", class: "primary", onclick: () => start().catch((error) => toast(error.message)) }, "Try again");
-  const back = h("a", { class: "button secondary", href: "#" }, "Back to the settings");
-  if (state === "stopped") return [h("p", { class: "lead" }, "No image was made. Your settings are saved."), h("div", { class: "buttons" }, again, back)];
+  const again = h("button", { type: "button", class: "primary", onclick: tryAgain }, state === "stopped" ? "Start again" : "Try again");
+  const back = h("a", { class: "button secondary", href: "#settings" }, "Back to the settings");
+  if (state === "stopped") return [h("p", { class: "lead" }, "No image was made. Your settings are saved, and the parts that were finished are used again next time."), h("div", { class: "buttons" }, again, back)];
+  const yours = /customize\/|disk|APT_PROXY/.test(result.message); // Only you can do something about these
   const last = (result.log ?? []).join("\n").trim(); // Empty when the build never really started
   return [
     h("p", { class: "what-failed" }, result.message),
     last && h("pre", { class: "last-lines", tabindex: "0", "aria-label": "The last lines of the log" }, last),
-    last && h("p", { class: "lead" }, "Trying again often helps, because downloads sometimes fail. The complete log is in ", h("code", {}, "output/build.log"), "."),
+    last && h("p", { class: "lead" }, !yours && "Trying again often helps, because downloads sometimes fail. ", "The complete log is in ", h("code", {}, "output/build.log"), "."),
     h("div", { class: "buttons" }, again, back),
     log.childNodes.length > 0 && logDetails(),
   ].filter(Boolean);
@@ -211,6 +216,9 @@ function copyable(text) {
   } }, icon("copy")));
 }
 
+/** Commands start with a small letter, sentences don't. */
+const isCommand = (usage) => /^[a-z]/.test(usage);
+
 function donePage() {
   const host = `${built.TARGET_HOSTNAME}.local`, user = built.FIRST_USER_NAME;
   const fill = (text) => text.replaceAll("{host}", host).replaceAll("{user}", user);
@@ -220,6 +228,8 @@ function donePage() {
   let network = "Connect a network cable and turn it on.";
   if (built.WPA_ESSID) network = `Turn it on. It connects to your Wi-Fi “${built.WPA_ESSID}” by itself.`;
   if (built.HOTSPOT_NAME) network = `Turn it on, and connect your computer to its Wi-Fi network “${built.HOTSPOT_NAME}”.`;
+  const about = [chosen.some((app) => app.container) && "The Pi downloads some of them the first time it starts. That needs internet, and can take ten minutes or more.",
+    chosen.some((app) => isCommand(app.usage)) && "Type the commands on the Pi, after you have logged in."].filter(Boolean).join(" ");
   const size = result.megabytes >= 1000 ? `${(result.megabytes / 1000).toFixed(1)} GB` : `${result.megabytes} MB`;
   return [
     bar,
@@ -230,19 +240,20 @@ function donePage() {
       h("li", {}, "Open ", h("a", { href: "https://www.raspberrypi.com/software/", target: "_blank", rel: "noreferrer" }, "Raspberry Pi Imager"), " and choose your Pi."),
       h("li", {}, "Choose ", h("strong", {}, "Use custom"), " and pick the file. Skip the customisation step, because your settings are already in the image."),
       h("li", {}, "Write it to the SD card and put the card in the Pi. Everything on the card is erased."),
-      h("li", {}, network, " The first start takes a few minutes.", built.KIOSK_URL && " Then the screen shows your web page."),
-      built.ENABLE_SSH === "1" ? h("li", {}, "Log in from another computer: ", copyable(`ssh ${user}@${host}`))
-        : !built.KIOSK_URL && h("li", {}, "Connect a screen and a keyboard, and log in as ", h("strong", {}, user), ".")),
+      h("li", {}, network, " The first start takes a few minutes.", built.KIOSK_URL ? " Then the screen shows your web page." : kodiStarts(built) && " Then Kodi opens on the screen."),
+      built.ENABLE_SSH === "1" ? h("li", {}, "To log in, open Terminal on another computer (PowerShell on Windows) and type ", copyable(`ssh ${user}@${host}`))
+        : kodiStarts(built) ? h("li", {}, "You can't log in on this Pi, because SSH is off. If you want to, turn SSH on and build again.")
+        : h("li", {}, built.KIOSK_URL ? "To log in, connect a keyboard, press Ctrl+Alt+F2 and use " : "Connect a screen and a keyboard, and log in as ",
+          h("strong", {}, user), " with the password you chose. SSH is off.")),
     (built.ENABLE_SSH === "1" || chosen.some((app) => app.link)) && h("p", { class: "lead" }, `If ${host} doesn't work, `, h("span", { class: "name" }, "START-HERE.html"), " explains how to find your Pi's address."),
     chosen.length ? h("h2", {}, "Your apps") : null,
-    chosen.some((app) => app.container) && h("p", { class: "lead" }, "The Pi downloads some of them the first time it starts. That needs internet, and can take ten minutes or more."),
+    about && h("p", { class: "lead" }, about),
     chosen.length ? h("ul", { class: "links" }, ...chosen.map((app) => h("li", {},
       h("strong", {}, app.label),
       app.link && h("a", { href: fill(app.link), target: "_blank", rel: "noreferrer" }, fill(app.link)),
       !app.link && !app.usage && h("span", {}, app.desktop ? "In the menu of the desktop" : app.description),
-      // Commands start with a small letter, sentences don't
-      app.usage && (/^[a-z]/.test(app.usage) ? h("span", {}, copyable(fill(app.usage))) : h("span", {}, fill(app.usage)))))) : null,
-    h("div", { class: "buttons" }, h("a", { class: "button secondary", href: "#" }, "Back to the settings")),
+      app.usage && (isCommand(app.usage) ? h("span", {}, copyable(fill(app.usage))) : h("span", {}, fill(app.usage)))))) : null,
+    h("div", { class: "buttons" }, h("a", { class: "button secondary", href: "#settings" }, "Back to the settings")),
   ].filter(Boolean);
 }
 
@@ -251,6 +262,9 @@ export async function start() {
   follow();
 }
 
-export function focusTitle() {
-  title?.focus({ preventScroll: true });
+/** The build page comes into view. */
+export function shown() {
+  if (!title) return; // Not known yet what happened
+  title.focus({ preventScroll: true });
+  if (state !== "running") document.title = `${title.textContent} · Pi Image Studio`;
 }

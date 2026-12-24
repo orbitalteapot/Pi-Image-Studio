@@ -60,7 +60,13 @@ fi
 address=$(ip -4 -o addr show scope global 2> /dev/null | awk '$2 !~ /^(docker|br-|veth)/ {sub("/.*", "", $4); print $4; exit}')
 
 echo
-if [[ -r $folder/banner ]] && (($(tput cols 2> /dev/null || echo 80) >= 80)); then sed 's/^/  /' "$folder/banner"; fi
+# Nobody knows the width of the window here, so a narrow one cuts the big letters off instead of
+# wrapping them, which would only leave a heap of blocks
+if [[ -r $folder/banner ]]; then
+	printf '\e[?7l'
+	sed 's/^/  /' "$folder/banner"
+	printf '\e[?7h'
+fi
 printf '\n  %s%s%s  %s%s%s\n\n' "$bold" "$model" "$reset" "$dim" "$PRETTY_NAME" "$reset"
 row Address "${address:-no network}" Memory "$memory"
 row Name "$HOSTNAME.local" Disk "$disk"

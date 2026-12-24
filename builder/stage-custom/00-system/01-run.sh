@@ -46,11 +46,14 @@ fi
 # The picture is turned clockwise. The desktop and the kiosk do that themselves (02-features).
 case "${SCREEN_ROTATION}" in
 	90) CONSOLE=1 SIDE=right_side_up ;;
-	180) CONSOLE=2 SIDE=upside_down ;;
+	180) CONSOLE=2 SIDE= ;;
 	270) CONSOLE=3 SIDE=left_side_up ;;
 	*) exit 0 ;;
 esac
 add_to_cmdline "fbcon=rotate:${CONSOLE}" # Text
+# Not for upside down: the boot animation is made upside down already (plymouth.py), and the
+# kernel would turn everything else a second time.
+[ -n "${SIDE}" ] || exit 0
 for SCREEN in HDMI-A-1 HDMI-A-2 DSI-1 DSI-2; do
 	add_to_cmdline "video=${SCREEN}:panel_orientation=${SIDE}" # Boot animation
 done

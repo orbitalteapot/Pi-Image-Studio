@@ -116,6 +116,21 @@ class Building(ProjectTest):
         self.build()
         self.assertFalse(self.of("plan")[0]["reused"])
 
+    def test_stopped_while_removing_an_old_system(self):
+        self.build()
+        with mock.patch.object(build.shutil, "rmtree", side_effect=build.Stopped), self.assertRaises(build.Stopped):
+            (self.work / "build/stage0").mkdir()
+            build.Base("other settings").clean()
+        self.build()
+        self.assertFalse(self.of("plan")[0]["reused"])
+
+    def test_continuing_gets_new_package_lists(self):
+        folder = self.pigen / "arm64"
+        for finished, place in ((0, []), (2, ["stage2"]), (3, [])):
+            build.choose_stages(folder, 3, finished)
+            self.assertEqual([path.parent.name for path in folder.glob("*/00-apt-update")], place)
+            self.assertEqual(len(list(folder.glob("*/SKIP"))), finished)
+
     def test_failure(self):
         for extra, message in (
             ('echo "E: Unable to locate package vmi"; exit 1', 'There is no package called "vmi"'),
@@ -183,6 +198,8 @@ class StartPage(ProjectTest):
                      "<code>docker run --rm hello-world</code>", "downloads Home Assistant and Pi-hole the first time"):
             self.assertIn(text, page)
         self.assertIn("SSH is off", self.page(ENABLE_SSH="0"))
+        self.assertIn("press Ctrl+Alt+F2, and log in", self.page(ENABLE_SSH="0", KIOSK_URL="https://x.org"))
+        self.assertIn("Kodi starts on the TV", self.page(ENABLE_SSH="0", APPS="kodi"))
 
     def test_has_no_secrets(self):
         page = self.page(FIRST_USER_PASS="secret-1", WPA_PASSWORD="secret-2", WPA_ESSID="Home", CONNECT_KEY="rpuak_secret-3")
