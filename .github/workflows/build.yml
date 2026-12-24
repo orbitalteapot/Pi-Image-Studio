@@ -10,6 +10,10 @@ on:
         description: Also build a complete image (slow)
         type: boolean
         default: true
+      arch:
+        description: 64-bit (arm64) or 32-bit (armhf)
+        type: choice
+        options: [arm64, armhf]
 
 permissions:
   contents: read
@@ -54,7 +58,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Build an image
-        run: docker compose run --rm -e VERBOSE=1 -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
+        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ inputs.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
 
       - run: ls -lh output
 

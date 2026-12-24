@@ -326,6 +326,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .summary dt { color: var(--soft); padding-right: 20px; }
 .summary dd { text-align: right; overflow-wrap: anywhere; }
 
+/* On a low screen the monitor is smaller, so that the summary below it fits */
+@media (max-height: 900px) and (min-width: 1081px) {
+  .monitor { width: clamp(200px, (100vh - 560px) * 1.78, 100%); margin-inline: auto; margin-bottom: 34px; }
+  .summary { margin-top: 10px; line-height: 1.35; }
+  .summary dt, .summary dd { padding: 4px 0; }
+}
+
 /* ---- Bar at the bottom ---- */
 
 .dock { position: fixed; inset: auto 0 0; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 12px max(20px, calc((100vw - 1360px) / 2)); background: var(--dock); color: var(--dock-ink); }
