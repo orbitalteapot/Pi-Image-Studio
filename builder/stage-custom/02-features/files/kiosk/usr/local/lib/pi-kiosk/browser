@@ -1,0 +1,49 @@
+#!/bin/sh
+# Runs inside cage: turns the screen and opens the page.
+
+# 90 is a quarter turn to the right. Wayland counts to the left.
+case $KIOSK_ROTATE in 90 | 180 | 270) turn=$((360 - KIOSK_ROTATE)) ;; *) turn=normal ;; esac
+# One line per screen starts without a space: HDMI-A-1 "Name of the screen"
+wlr-randr | sed -n 's/^\([^ ]\{1,\}\) .*/\1/p' | while read -r output; do
+	wlr-randr --output "$output" --transform "$turn" --scale "${KIOSK_ZOOM:-1}"
+done
+
+profile=$HOME/.config/pi-kiosk
+mkdir -p "$profile"
+# Left behind after a power cut. They block the browser if the hostname changed.
+rm -f "$profile"/Singleton*
+
+# Web pages open through a local page that waits until they can be reached
+case $KIOSK_URL in
+	http://* | https://*) url="file:///usr/local/share/pi-kiosk/start.html#$KIOSK_URL" ;;
+	*) url=$KIOSK_URL ;;
+esac
+
+# Asks web pages for their dark version
+dark=--force-dark-mode
+[ "$KIOSK_DARK" != no ] || dark=
+
+# KIOSK_FLAGS is split into words on purpose
+# shellcheck disable=SC2086
+chromium --no-memcheck --kiosk --ozone-platform=wayland --user-data-dir="$profile" \
+	--no-first-run $dark --noerrdialogs --hide-crash-restore-bubble --password-store=basic \
+	--disable-component-update --disable-features=Translate,SpareRendererForSitePerProcess --disable-pinch \
+	--overscroll-history-navigation=0 --autoplay-policy=no-user-gesture-required \
+	$KIOSK_FLAGS "$url" &
+browser=$!
+trap 'kill $browser' TERM INT
+
+# When a page crashes, often because memory ran out, the browser shows "Aw, Snap!" and
+# stays there. No page process is left then, so end the browser: the service restarts it.
+# It only counts once a page has been open, because the first start can take a while.
+missing=
+while sleep 5 && kill -0 $browser 2> /dev/null; do
+	if pgrep -u "$(id -u)" -fa -- --type=renderer | grep -qvE -- '--(top-chrome-webui|extension-process)'; then
+		missing=0
+	elif [ -n "$missing" ] && missing=$((missing + 1)) && [ $missing -ge 4 ]; then
+		echo "The page crashed. Restarting the browser."
+		kill $browser
+		break
+	fi
+done
+wait $browser

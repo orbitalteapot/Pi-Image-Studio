@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Pi Image Studio</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#sections">Skip to the settings</a>
+
+<header class="top">
+  <a class="brand" href="#"><img src="favicon.svg" alt="" width="28" height="28">Pi Image Studio</a>
+  <button class="quiet" type="button" popovertarget="menu">Options</button>
+  <div class="menu" id="menu" popover>
+    <button type="button" id="export">Save settings to a file</button>
+    <button type="button" id="import">Load settings from a file</button>
+    <p>To share them or use them later. Passwords are never in the file.</p>
+    <fieldset class="segments" id="appearance">
+      <legend>Appearance</legend>
+      <label><input type="radio" name="appearance" value="auto" checked><span>Auto</span></label>
+      <label><input type="radio" name="appearance" value="light"><span>Light</span></label>
+      <label><input type="radio" name="appearance" value="dark"><span>Dark</span></label>
+    </fieldset>
+    <label class="option">Moving previews <input type="checkbox" role="switch" id="moving"></label>
+  </div>
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+</header>
+
+<noscript><p class="banner">Studio needs JavaScript. You can also use the terminal: docker compose run --rm pi</p></noscript>
+<p class="banner" id="trouble" role="alert" hidden></p>
+<p class="banner" id="notes" hidden></p>
+
+<div class="layout" id="settings" hidden>
+  <nav class="index" id="index" aria-label="Settings"></nav>
+
+  <main>
+    <h1>What will your Pi do?</h1>
+    <p class="lead">Pick a starting point. You can change everything below.</p>
+    <div class="presets" id="presets" role="group" aria-label="Starting points"></div>
+    <div id="sections" tabindex="-1"></div>
+  </main>
+
+  <aside class="bench" id="bench" aria-label="Preview">
+    <fieldset class="segments" id="views" hidden>
+      <legend class="hidden">Show in the preview</legend>
+      <label><input type="radio" name="view" value="boot" checked><span>Boot screen</span></label>
+      <label><input type="radio" name="view" value="desktop"><span>Desktop</span></label>
+    </fieldset>
+    <div class="monitor">
+      <div class="screen" id="screen">
+        <img id="picture" alt="">
+        <pre id="messages" aria-hidden="true" hidden></pre>
+        <p id="standard" hidden></p>
+        <div id="desktop" aria-hidden="true" hidden>
+          <div class="taskbar"><i></i><i></i><i></i><b>12:30</b></div>
+          <div class="window"><span></span><p></p><p></p><p></p></div>
+          <div class="shelf"><i></i><i></i><i></i><i></i></div>
+        </div>
+        <p class="screen-problem" id="screen-problem" hidden></p>
+      </div>
+    </div>
+    <p class="next" id="next"></p>
+    <dl class="summary" id="summary"></dl>
+  </aside>
+</div>
+
+<main class="layout build" id="build" hidden></main>
+
+<footer class="dock" id="dock" hidden>
+  <div class="status">
+    <button type="button" class="problems-button" id="problems-button" popovertarget="problems" hidden></button>
+    <strong id="ready" hidden>Ready to build</strong>
+    <span id="size"></span>
+  </div>
+  <div class="menu problem-list" id="problems" popover></div>
+  <button type="button" class="secondary" id="save">Save</button>
+  <button type="button" class="primary" id="go">Build image</button>
+</footer>
+
+<p class="toast" id="toast" role="status"></p>
+</body>
+</html>

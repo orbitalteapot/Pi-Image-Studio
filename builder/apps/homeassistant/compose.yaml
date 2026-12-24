@@ -1,0 +1,13 @@
+services:
+  homeassistant:
+    image: homeassistant/home-assistant:stable
+    container_name: homeassistant
+    restart: unless-stopped
+    network_mode: host # To find the devices in your home. The page is on port 8123
+    extra_hosts:
+      - "${PI_NAME}.local:127.0.0.1" # So it finds other apps on this Pi, such as MQTT
+    privileged: true # For USB sticks such as Zigbee
+    volumes:
+      - ./data:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro # Bluetooth

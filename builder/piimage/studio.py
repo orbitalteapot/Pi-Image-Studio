@@ -1,0 +1,669 @@
+"""Pi Image Studio: the web page for choosing settings, seeing the boot animation and building.
+
+Only for the person at this computer. The page is a few static files in builder/studio/,
+which talk to the JSON functions below. The build runs as its own program, so it goes on
+when the browser is closed.
+"""
+
+import io
+import json
+import os
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import OrderedDict, deque
+from collections.abc import Callable
+from contextlib import suppress
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+from PIL import Image, ImageOps
+
+from . import settings
+from .apps import APPS, PRESETS
+from .prepare import PICTURES as WALLPAPER_TYPES
+from .settings import SETTINGS, Values
+from .splash import ANIMATION_TYPES, BEST_MOMENT, LOGO_TYPES, Splash, SplashError, find_file, to_rgba, wallpaper
+from .themes import THEMES
+
+BUILDER = Path(__file__).resolve().parent.parent
+PAGES = BUILDER / "studio"
+CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                 ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+
+LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
+MAX_JSON = 256 * 1024
+MAX_UPLOAD = 25 * 1024 * 1024
+MAX_PIXELS = 50_000_000
+MAX_ANIMATION_PIXELS = 200_000_000  # All frames together
+
+SECRETS = [name for name, setting in SETTINGS.items() if setting.kind == "secret"]
+
+# Roughly how much of the SD card the system uses, in megabytes
+SYSTEM_SIZE = {"lite": 2900, "desktop": 5800, "full": 11500}
+KIOSK_SIZE = 690
+CONTAINER_SIZE = 2000  # An app that Docker downloads later, with room for its updates and data
+
+
+class Refused(Exception):
+    """An answer that isn't 200. The message is shown to the user."""
+
+    def __init__(self, status: int, message: str, **more) -> None:
+        super().__init__(message)
+        self.status, self.body = status, {"error": message, **more}
+
+
+# ---- Settings ----
+
+
+def public(values: Values) -> Values:
+    return {name: value for name, value in values.items() if name not in SECRETS}
+
+
+def describe_groups() -> list[dict]:
+    return [{"key": group.key, "label": group.label, "help": group.help, "settings": [{
+        "name": s.name, "label": s.label, "kind": s.kind, "default": s.default, "help": s.help, "placeholder": s.placeholder, "advanced": s.advanced,
+        "options": [{"value": value, "label": label, "help": text} for value, label, text in s.options],
+        "needs": [s.needs[0], list(s.needs[1])] if s.needs else None,
+    } for s in group.settings]} for group in settings.GROUPS]
+
+
+def describe_apps() -> list[dict]:
+    names = ("label", "description", "group", "megabytes", "desktop", "only_64bit", "container", "link", "usage")
+    return [{"key": key, **{name: getattr(app, name) for name in names}} for key, app in APPS.items()]
+
+
+def summary(values: Values) -> list[dict]:
+    """What will be built, in a few short lines."""
+
+    def chosen(name: str) -> str:
+        return next((label for value, label, _ in SETTINGS[name].options if value == values[name]), values[name])
+
+    network = "Network cable"
+    if values["WPA_ESSID"]:
+        network = f"Wi-Fi “{values['WPA_ESSID']}”"
+    elif values["HOTSPOT_NAME"]:
+        network = f"Makes the hotspot “{values['HOTSPOT_NAME']}”"
+    access = "Off"
+    if values["ENABLE_SSH"] == "1":
+        key, key_only = values["PUBKEY_SSH_FIRST_USER"], values["PUBKEY_ONLY_SSH"] == "1"
+        access = "SSH with " + ("key only" if key_only else "password or key" if key else "password")
+    apps = [APPS[key].label for key in settings.chosen_apps({"APPS": values["APPS"]})] if not settings.check_apps(values["APPS"]) else []
+    lines = [
+        ("System", chosen("IMAGE_TYPE")),
+        ("Works on", chosen("ARCH")),
+        ("Name", values["TARGET_HOSTNAME"] + ".local"),
+        ("Login", values["FIRST_USER_NAME"] or "Not chosen yet"),
+        ("Network", network),
+        ("Remote access", access),
+        ("Region", settings.country_names().get(values["WPA_COUNTRY"], values["WPA_COUNTRY"])),
+        ("Boot screen", chosen("SPLASH")),
+        ("Kiosk", re.sub(r"^https?://", "", values["KIOSK_URL"])),
+        ("Apps", ", ".join(apps) or "None"),
+    ]
+    return [{"label": label, "value": value} for label, value in lines if value]
+
+
+def estimate_size(values: Values) -> int:
+    size = SYSTEM_SIZE.get(values["IMAGE_TYPE"], 0)
+    if values["KIOSK_URL"] and values["IMAGE_TYPE"] == "lite":
+        size += KIOSK_SIZE
+    if not settings.check_apps(values["APPS"]):
+        size += sum(CONTAINER_SIZE if APPS[key].container else APPS[key].megabytes for key in settings.chosen_apps(values))
+    return size
+
+
+@lru_cache
+def country_of_zone() -> dict[str, str]:
+    lines = (settings.ZONEINFO / "zone.tab").read_text().splitlines()
+    return {line.split("\t")[2]: line.split("\t")[0] for line in lines if line and not line.startswith("#")}
+
+
+@lru_cache
+def new_zone_names() -> dict[str, str]:
+    """Browsers still say Asia/Calcutta when they mean Asia/Kolkata."""
+    try:
+        links = [line.split() for line in (settings.ZONEINFO / "tzdata.zi").read_text().splitlines() if line.startswith("L ")]
+    except FileNotFoundError:
+        return {}
+    return {old: new for _, new, old in links if old not in country_of_zone()}
+
+
+# ---- The user's own pictures ----
+
+# Kind: the folder in customize/, the file types that count, and Pillow's name -> ending for new files
+PICTURES = {
+    "logo": ("splash", LOGO_TYPES, {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}, "PNG, JPG or WebP"),
+    "animation": ("splash", ANIMATION_TYPES, {"GIF": ".gif", "WEBP": ".webp", "PNG": ".png"}, "GIF, WebP or animated PNG"),
+    "wallpaper": ("", WALLPAPER_TYPES, {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}, "JPG, PNG or WebP"),
+}
+
+
+def check_picture(kind: str, data: bytes) -> str:
+    """Opens the picture to see if it really is one. Returns the ending for the file name."""
+    *_, endings, names = PICTURES[kind]
+    try:
+        with Image.open(io.BytesIO(data), formats=list(endings)) as image:
+            width, height, frames = image.width, image.height, getattr(image, "n_frames", 1)
+            if width * height > MAX_PIXELS:
+                raise Refused(422, f"This picture is too large ({width} x {height}). Make it smaller and try again.")
+            if kind == "animation" and frames == 1:
+                raise Refused(422, "This picture doesn't move. Use it as your logo instead.")
+            if kind == "animation" and width * height * frames > MAX_ANIMATION_PIXELS:
+                raise Refused(422, f"This animation is too large ({width} x {height}, {frames} frames). Around 600 x 600 is plenty.")
+            if kind == "animation":
+                image.seek(frames - 1)
+            image.load()
+            if kind == "logo" and not to_rgba(image).getchannel("A").getbbox():
+                raise Refused(422, "This picture is completely transparent, so there is nothing to show.")
+            return endings[image.format]
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError) as error:
+        raise Refused(422, f"This file can't be used. Choose a {names} picture.") from error
+
+
+class Pictures:
+    """Files that the user dropped on the page. They end up in customize/."""
+
+    def __init__(self, project: Path) -> None:
+        self.project = project
+        self.folder = project / "customize"
+        self.lock = threading.Lock()
+
+    def find(self, kind: str) -> Path | None:
+        folder, types, *_ = PICTURES[kind]
+        return find_file(self.folder / folder, kind, types)
+
+    def present(self) -> dict[str, bool]:
+        return {kind: self.find(kind) is not None for kind in PICTURES}
+
+    def version(self) -> tuple:
+        """Changes when a picture changes, so that old previews aren't used again."""
+        files = [self.find(kind) for kind in PICTURES]
+        return tuple((str(file), file.stat().st_mtime_ns) if file else None for file in files)
+
+    def add(self, kind: str, data: bytes) -> None:
+        target = self.folder / PICTURES[kind][0] / (kind + check_picture(kind, data))
+        with self.lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name(f".{kind}.upload")
+            temporary.write_bytes(data)
+            owner = self.project.stat()  # Not root, who the container runs as
+            with suppress(PermissionError):
+                for path in (target.parent, temporary):
+                    os.chown(path, owner.st_uid, owner.st_gid)
+            while old := self.find(kind):
+                old.unlink()
+            temporary.replace(target)
+
+    def remove(self, kind: str) -> None:
+        with self.lock:
+            while old := self.find(kind):
+                old.unlink()
+
+    def problems(self, values: Values) -> dict[str, str]:
+        found = {}
+        if values["SPLASH"] == "custom" and not (self.find("logo") or self.find("animation")):
+            found["SPLASH"] = "needs your own picture. Add a logo or an animation, or choose another one"
+        if settings.is_used(SETTINGS["WALLPAPER"], values) and values["WALLPAPER"] == "custom" and not self.find("wallpaper"):
+            found["WALLPAPER"] = "needs your own picture. Add one, or choose another background"
+        return found
+
+
+# ---- Previews ----
+
+
+class Previews:
+    """Draws at most two pictures at a time and remembers the latest ones."""
+
+    REMEMBER = 96
+    WAITING = 12
+
+    def __init__(self) -> None:
+        self.pictures: OrderedDict[tuple, bytes] = OrderedDict()
+        self.lock = threading.Lock()
+        self.queue = threading.BoundedSemaphore(self.WAITING)
+        self.pens = threading.BoundedSemaphore(2)
+
+    def find(self, key: tuple) -> bytes | None:
+        with self.lock:
+            if key in self.pictures:
+                self.pictures.move_to_end(key)
+            return self.pictures.get(key)
+
+    def get(self, key: tuple, draw: Callable[[], bytes], wanted: Callable[[], bool]) -> bytes | None:
+        """None when the browser stopped waiting, for example because the colour changed again."""
+        if picture := self.find(key):
+            return picture
+        if not self.queue.acquire(blocking=False):
+            raise Refused(503, "Too many pictures at once. Try again in a moment.")
+        try:
+            with self.pens:
+                if not wanted():
+                    return None
+                picture = self.find(key) or draw()
+        finally:
+            self.queue.release()
+        with self.lock:
+            self.pictures[key] = picture
+            while len(self.pictures) > self.REMEMBER:
+                self.pictures.popitem(last=False)
+        return picture
+
+
+def picture_bytes(image: Image.Image, kind: str, **options) -> bytes:
+    out = io.BytesIO()
+    image.save(out, kind, **options)
+    return out.getvalue()
+
+
+# ---- Building ----
+
+
+class Build:
+    """Runs "pi-image build --json" and remembers what it said, so that a page that is
+    opened later can show everything from the start."""
+
+    def __init__(self, project: Path, command: list[str]) -> None:
+        self.project, self.command = project, command
+        self.changed = threading.Condition()
+        self.numbers = count(int(time.time() * 1000))  # Keeps rising when Studio restarts, also for pages that were open
+        self.steps: list[dict] = []  # Everything except log lines
+        self.log: deque[dict] = deque(maxlen=3000)
+        self.process: subprocess.Popen | None = None
+        self.reader: threading.Thread | None = None
+        self.state = "idle"  # idle, running, done, failed, stopped
+        self.stopping = False
+
+    def add(self, event: dict) -> None:
+        with self.changed:
+            event = {"id": next(self.numbers), "at": round(time.time(), 1), **event}
+            (self.log if event["type"] == "log" else self.steps).append(event)
+            if event["type"] in ("done", "failed", "stopped"):
+                self.state = event["type"]
+            self.changed.notify_all()
+
+    def after(self, last: int) -> list[dict]:
+        with self.changed:
+            return sorted((e for e in (*self.steps, *self.log) if e["id"] > last), key=lambda e: e["id"])
+
+    def start(self, values: Values) -> None:
+        with self.changed:
+            if self.state == "running":
+                raise Refused(409, "A build is already running.")
+            # What you see on the page is what gets built, also when the container has settings in its environment
+            environment = {name: value for name, value in os.environ.items() if name not in SETTINGS}
+            environment["PROJECT_DIR"] = str(self.project)
+            self.process = subprocess.Popen(self.command, cwd=self.project, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, start_new_session=True, text=True, encoding="utf-8", errors="replace")
+            self.steps.clear()
+            self.log.clear()
+            self.state, self.stopping = "running", False
+            self.add({"type": "started", "values": public(values)})
+            self.reader = threading.Thread(target=self.read, args=(self.process,), daemon=True)
+            self.reader.start()
+
+    def read(self, process: subprocess.Popen) -> None:
+        result = None
+        with process.stdout as lines:
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                    kind = event["type"]
+                except (ValueError, KeyError, TypeError):
+                    event, kind = {"type": "log", "line": line.rstrip()}, "log"
+                if kind in ("done", "failed"):
+                    result = event  # Told when the program has cleaned up, so a new build can start right away
+                elif kind in ("plan", "step", "log", "note"):
+                    self.add(event)
+        code = process.wait()
+        if result and (result["type"] == "done" or not self.stopping):
+            self.add(result)
+        elif self.stopping:
+            self.add({"type": "stopped"})
+        else:
+            self.add({"type": "failed", "message": f"The build stopped unexpectedly (code {code}).", "log": [e["line"] for e in list(self.log)[-25:]]})
+
+    def stop(self) -> None:
+        with self.changed:
+            if self.state == "running" and not self.stopping:
+                self.stopping = True
+                self.process.terminate()
+                self.add({"type": "stopping"})
+
+    def close(self, patience: float = 50) -> None:
+        """compose.yaml gives us a minute to clean up."""
+        self.stop()
+        if self.reader:
+            self.reader.join(patience)
+
+
+# ---- The web server ----
+
+
+class Studio:
+    def __init__(self, project: Path, command: list[str]) -> None:
+        self.config = project / "config.env"
+        self.pictures = Pictures(project)
+        self.previews = Previews()
+        self.build = Build(project, command)
+        self.saving = threading.Lock()
+
+    def saved(self) -> settings.Loaded:
+        return settings.load(self.config, environment={})
+
+    def merge(self, posted: object) -> Values:
+        """The values on the page, plus the passwords it doesn't know."""
+        if not isinstance(posted, dict):
+            raise Refused(400, "The settings are missing.")
+        values = self.saved().values
+        for name, value in posted.items():
+            if name not in SETTINGS:
+                raise Refused(400, f"There is no setting called {name}.")
+            if value is None and name in SECRETS:
+                continue
+            if not isinstance(value, str):
+                raise Refused(400, f"{name} must be text.")
+            if value.encode(errors="replace").decode() != value:
+                raise Refused(400, f"{name} has a character that can't be saved.")
+            values[name] = value
+        settings.tidy(values)
+        return values
+
+    def problems(self, values: Values) -> dict[str, str]:
+        found = {**self.pictures.problems(values), **settings.check(values)}
+        return {name: found[name] for name in SETTINGS if name in found}  # From top to bottom
+
+    # Each of these answers one request: (query or body) -> JSON
+
+    def start(self, _query: dict) -> dict:
+        loaded = self.saved()
+        return {
+            "groups": describe_groups(), "apps": describe_apps(),
+            "presets": [{"key": key, "label": p.label, "description": p.description, "values": p.values} for key, p in PRESETS.items()],
+            "values": public(loaded.values), "saved_secrets": [name for name in SECRETS if loaded.values[name]],
+            "new": not self.config.exists(), "notes": loaded.notes + loaded.errors,
+            "countries": [{"code": code, "name": name} for code, name in settings.country_names().items()],
+            "time_zones": settings.time_zones(), "locales": settings.locales(),
+            "keyboards": [{"code": code, "name": name} for code, name in settings.keyboards().items()],
+            "custom": self.pictures.present(), "build": {"state": self.build.state},
+        }
+
+    def region(self, query: dict) -> dict:
+        """Suggestions for a country, or for the time zone that the browser uses."""
+        zone = query.get("time_zone", "")
+        zone = new_zone_names().get(zone, zone)
+        country = country_of_zone().get(zone) or query.get("country", "").upper()
+        if country not in settings.countries():
+            raise Refused(404, "Unknown country.")
+        found = {"WPA_COUNTRY": country, **settings.region_defaults(country)}
+        return {**found, "TIMEZONE_DEFAULT": zone} if zone in country_of_zone() else found
+
+    def check(self, body: dict) -> dict:
+        values = self.merge(body.get("values"))
+        return {"problems": self.problems(values), "summary": summary(values), "megabytes": estimate_size(values)}
+
+    def save(self, body: dict) -> dict:
+        with self.saving:
+            values = self.merge(body.get("values"))
+            if problems := self.problems(values):
+                raise Refused(422, "Some settings need your attention.", problems=problems)
+            settings.save(self.config, values)
+        return {"problems": {}, "saved_secrets": [name for name in SECRETS if values[name]]}
+
+    def start_build(self, _body: dict) -> dict:
+        loaded = self.saved()
+        if problems := self.problems(loaded.values):
+            raise Refused(422, "Some settings need your attention.", problems=problems)
+        if loaded.errors:
+            raise Refused(422, "config.env has lines that can't be read. Save your settings here to repair it.")
+        self.build.start(loaded.values)
+        return {"state": self.build.state}
+
+    def stop_build(self, _body: dict) -> dict:
+        self.build.stop()
+        return {"state": self.build.state}
+
+    # These answer with a picture: (content type, bytes), or None when nobody waits for it any more
+
+    def preview(self, query: dict, wanted: Callable[[], bool]) -> tuple[str, bytes | None]:
+        values = {name: query.get(name, SETTINGS[name].default) for name in ("SPLASH", "SPLASH_COLOR", "SPLASH_BACKGROUND", "SPLASH_TEXT", "SPLASH_PROGRESS")}
+        for name, value in values.items():
+            if problem := settings.problem_with(name, value):
+                raise Refused(400, f"{SETTINGS[name].label} {problem}")
+        if values["SPLASH"] not in THEMES:
+            raise Refused(400, "This boot screen has no animation.")
+        width, still = picture_width(query), query.get("still") == "1"
+
+        def draw() -> bytes:
+            splash = Splash.from_settings(values, self.pictures.folder / "splash")
+            if still:
+                return picture_bytes(splash.screen(round(splash.frame_count * BEST_MOMENT), width, width * 9 // 16, 0.6), "WEBP", quality=85)
+            return splash.preview(width, width * 9 // 16)
+
+        try:
+            return "image/webp", self.previews.get((*values.values(), width, still, self.pictures.version()), draw, wanted)
+        except SplashError as error:
+            raise Refused(422, str(error)) from error
+
+    def wallpaper(self, query: dict, wanted: Callable[[], bool]) -> tuple[str, bytes | None]:
+        colours = [query.get(name, SETTINGS[name].default) for name in ("SPLASH_COLOR", "SPLASH_BACKGROUND")]
+        if any(settings.COLOUR(colour) for colour in colours):
+            raise Refused(400, "Colours look like #00e5a0.")
+        own = self.pictures.find("wallpaper") if query.get("own") == "1" else None
+        if query.get("own") == "1" and not own:
+            raise Refused(404, "There is no picture yet.")
+        width = picture_width(query)
+
+        def draw() -> bytes:
+            if own:
+                with Image.open(own) as source:
+                    source.draft("RGB", (width * 2, width * 2))
+                    image = ImageOps.exif_transpose(source).convert("RGB")
+            else:
+                image = wallpaper(*colours)
+            image.thumbnail((width, width))
+            return picture_bytes(image, "JPEG", quality=85)
+
+        return "image/jpeg", self.previews.get(("wallpaper", *colours, width, bool(own), self.pictures.version()), draw, wanted)
+
+
+def picture_width(query: dict) -> int:
+    try:
+        return min(960, max(160, int(query.get("width", "640")))) // 32 * 32
+    except ValueError:
+        raise Refused(400, "width must be a number.") from None
+
+
+class Handler(BaseHTTPRequestHandler):
+    studio: Studio
+    protocol_version = "HTTP/1.1"
+    server_version, sys_version = "PiImageStudio", ""
+    timeout = 60
+
+    PAGES = {"/": "index.html", **{f"/{file.name}": file.name for file in PAGES.glob("*") if file.suffix in CONTENT_TYPES}}
+    READ = {"/api/start": Studio.start, "/api/region": Studio.region}
+    DRAW = {"/api/preview.webp": Studio.preview, "/api/wallpaper.jpg": Studio.wallpaper}
+    CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build}
+
+    def do_GET(self) -> None:
+        self.answer(self.get)
+
+    def do_POST(self) -> None:
+        self.answer(self.post)
+
+    def do_DELETE(self) -> None:
+        self.answer(self.delete)
+
+    def answer(self, route: Callable[[str], None]) -> None:
+        try:
+            address = urlsplit(self.path)
+            self.query = dict(parse_qsl(address.query, keep_blank_values=True))
+            self.only_this_computer()
+            route(address.path)
+        except Refused as refused:
+            # The rest of the request may not have been read, so don't use this connection again
+            self.close_connection = True
+            self.send(refused.status, "application/json", json.dumps(refused.body).encode())
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+        except OSError as error:
+            self.close_connection = True
+            self.send(500, "application/json", json.dumps({"error": f"Something went wrong with a file: {error}"}).encode())
+        except Exception as error:
+            self.close_connection = True
+            print(f"Studio: {self.command} {self.path.partition('?')[0]}: {type(error).__name__}: {error}", file=sys.stderr)
+            self.send(500, "application/json", b'{"error": "Something went wrong in Studio. The terminal where you started it says more."}')
+
+    def only_this_computer(self) -> None:
+        """Other websites can also send requests to localhost. This turns them away."""
+        host = self.headers.get("Host", "")
+        if not LOCAL_HOST.fullmatch(host):
+            raise Refused(403, "Open Studio at http://localhost:8080")
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none") and self.path.startswith("/api/"):
+            raise Refused(403, "This request came from another website.")
+        if self.command != "GET":
+            if self.headers.get("Origin", f"http://{host}").lower() != f"http://{host}".lower():
+                raise Refused(403, "This request came from another website.")
+            if self.headers.get("X-Pi-Image") != "1":
+                raise Refused(403, "The X-Pi-Image header is missing.")
+
+    def get(self, path: str) -> None:
+        if path in self.PAGES:
+            file = PAGES / self.PAGES[path]
+            self.send(200, CONTENT_TYPES[file.suffix], file.read_bytes())
+        elif path in self.READ:
+            self.send_json(self.READ[path](self.studio, self.query))
+        elif path in self.DRAW:
+            kind, picture = self.DRAW[path](self.studio, self.query, self.still_there)
+            if picture:
+                self.send(200, kind, picture)
+            else:
+                self.close_connection = True
+        elif path == "/api/build/events":
+            self.send_events()
+        else:
+            raise Refused(404, "There is nothing here.")
+
+    def post(self, path: str) -> None:
+        kind = path.removeprefix("/api/upload/")
+        if path in self.CHANGE:
+            try:
+                body = json.loads(self.body(MAX_JSON) or b"{}")
+            except ValueError:
+                raise Refused(400, "This isn't JSON.") from None
+            if not isinstance(body, dict):
+                raise Refused(400, "This isn't a JSON object.")
+            self.send_json(self.CHANGE[path](self.studio, body))
+        elif kind in PICTURES and kind != path:
+            self.studio.pictures.add(kind, self.body(MAX_UPLOAD))
+            self.send_json({"custom": self.studio.pictures.present()})
+        else:
+            raise Refused(404, "There is nothing here.")
+
+    def delete(self, path: str) -> None:
+        kind = path.removeprefix("/api/upload/")
+        if kind not in PICTURES or kind == path:
+            raise Refused(404, "There is nothing here.")
+        self.body(0)
+        self.studio.pictures.remove(kind)
+        self.send_json({"custom": self.studio.pictures.present()})
+
+    def body(self, longest: int) -> bytes:
+        length = self.headers.get("Content-Length", "0")
+        if "Transfer-Encoding" in self.headers or not (length.isascii() and length.isdigit()):
+            raise Refused(411, "The length of the request is missing.")
+        if int(length) > longest:
+            raise Refused(413, f"This is too large. The limit is {longest // 1024 // 1024} MB." if longest == MAX_UPLOAD else "This is too large.")
+        data = self.rfile.read(int(length))
+        if len(data) < int(length):
+            raise ConnectionError("The browser stopped halfway")
+        return data
+
+    def still_there(self) -> bool:
+        """False when the browser closed the connection while its picture was waiting."""
+        readable, _, _ = select.select([self.connection], [], [], 0)
+        return not readable or bool(self.connection.recv(1, socket.MSG_PEEK))
+
+    def send(self, status: int, kind: str, data: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, answer: dict) -> None:
+        self.send(200, "application/json", json.dumps(answer, ensure_ascii=False).encode())
+
+    def send_events(self) -> None:
+        """Server-Sent Events: everything so far, then live. Every 15 seconds something, to notice closed browsers."""
+        build = self.studio.build
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        last = self.headers.get("Last-Event-ID", "")
+        last = int(last) if last.isascii() and last.isdigit() else 0
+        text = f'data: {json.dumps({"type": "hello", "now": time.time(), "state": build.state})}\n\n'
+        while True:
+            for event in build.after(last):
+                last = event["id"]
+                text += f"id: {last}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            self.wfile.write((text or ": still here\n\n").encode())
+            text = ""
+            time.sleep(0.1)  # Collects lines that come right after each other
+            with build.changed:
+                build.changed.wait_for(lambda: bool(build.after(last)), timeout=15)
+
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+                                                    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def log_message(self, *_args) -> None:
+        pass  # The terminal stays quiet
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        pass  # A browser that closes a connection isn't worth a message
+
+
+def make_server(project: Path, host: str = "127.0.0.1", port: int = 8080, command: list[str] | None = None) -> Server:
+    studio = Studio(project, command or [sys.executable, str(BUILDER / "pi-image"), "build", "--json"])
+    server = Server((host, port), type("StudioHandler", (Handler,), {"studio": studio}))
+    server.studio = studio
+    return server
+
+
+def serve(project: Path, host: str = "0.0.0.0", port: int = 8080) -> None:
+    """Runs until Ctrl+C or "docker compose down". In the container it has to listen on all
+    addresses. compose.yaml makes sure that only this computer can reach it."""
+    server = make_server(project, host, port)
+
+    def leave(*_args) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, leave)
+    print(f"\n  Pi Image Studio is ready. Open this in your browser:\n\n    http://localhost:{port}\n\n  Press Ctrl+C here to close it.\n", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Closing Studio.", flush=True)
+    finally:
+        server.studio.build.close()

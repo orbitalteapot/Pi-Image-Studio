@@ -1,0 +1,18 @@
+#!/bin/sh
+# Touch doesn't turn with the picture by itself. Runs as root before the screen starts,
+# so a change of KIOSK_ROTATE turns both.
+rules=/run/udev/rules.d/99-pi-kiosk.rules
+case $KIOSK_ROTATE in
+	90) matrix="0 1 0 -1 0 1" ;;
+	180) matrix="-1 0 1 0 -1 1" ;;
+	270) matrix="0 -1 1 1 0 0" ;;
+	*)
+		[ -e $rules ] || exit 0
+		matrix="1 0 0 0 1 0"
+		;;
+esac
+mkdir -p "${rules%/*}"
+echo "SUBSYSTEM==\"input\", ENV{ID_INPUT_TOUCHSCREEN}==\"1\", ENV{LIBINPUT_CALIBRATION_MATRIX}=\"$matrix\"" > $rules
+udevadm control --reload
+udevadm trigger --subsystem-match=input
+udevadm settle --timeout=5

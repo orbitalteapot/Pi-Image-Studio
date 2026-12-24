@@ -1,0 +1,11 @@
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:10
+    container_name: jellyfin
+    restart: unless-stopped
+    user: "1000:1000" # The first user on the Pi
+    network_mode: host # So apps on your phone and TV find it. The page is on port 8096
+    volumes:
+      - ./data/config:/config
+      - ./data/cache:/cache
+      - /srv/shared:/media # Choose /media when Jellyfin asks for a folder

@@ -1,0 +1,42 @@
+[Unit]
+Description=Full-screen web page
+ConditionPathExists=/dev/tty0
+Wants=dbus.socket systemd-logind.service dev-dri-card0.device
+After=dbus.socket systemd-logind.service dev-dri-card0.device systemd-user-sessions.service
+# Take over the first console from the login prompt
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+# We end the boot splash ourselves, so no text shows in between
+Conflicts=plymouth-quit.service
+After=plymouth-quit.service
+OnFailure=plymouth-quit.service
+Before=graphical.target
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+PAMName=pi-kiosk
+WorkingDirectory=~
+RuntimeDirectory=pi-kiosk
+Environment=XDG_SESSION_TYPE=wayland
+EnvironmentFile=-/etc/default/keyboard
+EnvironmentFile=/etc/default/pi-kiosk
+ExecStartPre=+-/usr/local/lib/pi-kiosk/turn-touch
+# The splash stays on the screen until cage has taken over
+ExecStartPre=+-/usr/bin/plymouth deactivate
+ExecStart=/usr/local/lib/pi-kiosk/start
+ExecStartPost=+-/usr/local/lib/pi-kiosk/end-splash
+Restart=always
+RestartSec=2
+# A slow Pi can need a while. Stopping at the usual 90 seconds would only make it start over.
+TimeoutStartSec=infinity
+TimeoutStopSec=15
+# Tells logind which console the session is on. The console is not opened, because
+# systemd resets it to text mode when it does.
+TTYPath=/dev/tty1
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pi-kiosk
+
+[Install]
+WantedBy=graphical.target

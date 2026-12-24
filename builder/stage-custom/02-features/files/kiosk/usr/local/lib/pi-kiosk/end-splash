@@ -1,0 +1,9 @@
+#!/bin/sh
+# Ends the boot splash when cage has taken over the screen
+plymouth --ping 2> /dev/null || exit 0
+for _ in $(seq 60); do
+	ls /run/user/*/wayland-? > /dev/null 2>&1 && break
+	sleep 0.5
+done
+sleep 1
+plymouth quit --retain-splash

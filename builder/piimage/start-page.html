@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$name is ready</title>
+<style>
+	:root { color-scheme: light dark; --page: #f5f6f8; --card: #fff; --ink: #14171f; --quiet: #5a6272; --line: #dfe2e8; --accent: #b3123f; --code: #eceef2 }
+	@media (prefers-color-scheme: dark) {
+		:root { --page: #0f1117; --card: #191c25; --ink: #eceef3; --quiet: #a2a9b8; --line: #2c313d; --accent: #ff7d9c; --code: #262b37 }
+	}
+	* { box-sizing: border-box }
+	body { margin: 0; padding: 48px 20px 72px; background: var(--page); color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif }
+	main { max-width: 760px; margin: auto }
+	h1 { margin: 0 0 8px; font-size: clamp(32px, 6vw, 46px); line-height: 1.1; letter-spacing: -.02em; overflow-wrap: anywhere }
+	h2 { margin: 48px 0 12px; font-size: 24px; letter-spacing: -.01em }
+	h3 { margin: 0; font-size: 18px }
+	p { margin: 8px 0 }
+	a { color: var(--accent); overflow-wrap: anywhere }
+	.quiet, .lead { color: var(--quiet) }
+	.lead { font-size: 20px; margin-bottom: 28px }
+	.screen { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line) }
+	ol, ul { margin: 0; padding: 0; list-style: none }
+	.steps { counter-reset: step }
+	.steps > li, .apps li { background: var(--card); border: 1px solid var(--line); border-radius: 14px }
+	.steps > li { counter-increment: step; position: relative; margin: 12px 0; padding: 20px 24px 20px 72px }
+	.steps > li::before { content: counter(step); position: absolute; left: 22px; top: 19px; width: 32px; height: 32px; border-radius: 50%;
+		background: var(--accent); color: var(--card); font-weight: 700; text-align: center; line-height: 32px }
+	.steps ul { list-style: disc; margin-top: 8px; padding-left: 20px }
+	.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; margin-top: 16px }
+	.apps li { padding: 18px 20px }
+	.apps p { margin: 4px 0 0 }
+	.trouble h3 { margin-top: 20px }
+	.trouble p { margin: 4px 0 }
+	code, pre { font: 15px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; background: var(--code); border-radius: 6px }
+	code { padding: 2px 6px; overflow-wrap: anywhere }
+	pre { padding: 12px 16px; overflow-x: auto; margin: 12px 0; user-select: all; -webkit-user-select: all }
+	footer { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--quiet) }
+	@media (max-width: 520px) { .steps > li { padding: 64px 20px 20px } }
+</style>
+<main>
+	<h1>$name is ready</h1>
+	<p class="lead">Three short steps, and your Raspberry Pi is running.</p>
+	$picture
+
+	<h2>Start your Pi</h2>
+	<ol class="steps">
+		<li>
+			<h3>Put the image on a card</h3>
+			<ul>
+				<li>Install and open <a href="https://www.raspberrypi.com/software/">Raspberry Pi Imager</a>.</li>
+				<li>Choose your Pi. For the system, choose <b>Use custom</b> and pick <code>$image</code> from this folder.</li>
+				<li>Choose your SD card and write it. Everything on the card is erased.</li>
+				<li>If it asks about customisation, skip that. Your settings are already in the image.</li>
+			</ul>
+		</li>
+		<li>
+			<h3>Turn it on</h3>
+			<p>Put the card in your Pi and connect the power. The first start takes a few minutes, and the Pi may restart once.</p>
+			$network
+		</li>
+		<li>
+			<h3>Log in</h3>
+			$login
+		</li>
+	</ol>
+
+	$apps
+
+	<h2>If something doesn't work</h2>
+	<div class="trouble">$trouble</div>
+
+	<footer>The image has your passwords in it, so don't share it. This page doesn't.</footer>
+</main>
+</html>

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Starting</title>
+<style>
+	html { height: 100%; background: @BACKGROUND@ url(splash.png) center / contain no-repeat; cursor: none }
+	/* As large as the boot animation, which follows the height of the screen */
+	@media (orientation: landscape) { html { background-size: auto 100% } }
+	i { position: fixed; bottom: 12vh; left: 50%; width: 5vmin; height: 5vmin; margin-left: -2.5vmin; box-sizing: border-box;
+		border: .5vmin solid #8884; border-top-color: @COLOUR@; border-radius: 50%; animation: turn 1s linear infinite; opacity: 0; transition: opacity 1s }
+	i.on { opacity: 1 }
+	@keyframes turn { to { transform: rotate(1turn) } }
+</style>
+<i></i>
+<script>
+	const url = location.href.slice(location.href.indexOf('#') + 1);
+	setTimeout(() => document.querySelector('i').classList.add('on'), 1500);
+	// /usr/local/lib/pi-kiosk/start creates this file when the web page can be reached
+	(function check() {
+		const ready = document.createElement('script');
+		ready.src = '/run/pi-kiosk/ready.js?' + Math.random();
+		ready.onload = () => location.replace(url);
+		ready.onerror = () => { ready.remove(); setTimeout(check, 500); };
+		document.head.append(ready);
+	})();
+</script>

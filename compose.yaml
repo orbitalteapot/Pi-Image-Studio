@@ -1,19 +1,34 @@
-# You don't need to edit this file. Your settings live in config.env, which is
-# created for you the first time you run:
+# You don't need to edit this file. Only if another program already uses port 8080:
+# change the first 8080 below, and open that address instead.
 #
-#   docker compose run --rm pi
+#   docker compose up            opens Studio: go to http://localhost:8080
+#   docker compose run --rm pi   asks a few questions here in the terminal
+#
+# Both save your settings in config.env and put the image in output/.
 
 name: pi-image
 
+x-pi-image: &pi-image
+  image: pi-image
+  build: .
+  pull_policy: build # Pick up changes after a "git pull"; instant when nothing changed
+  privileged: true # Needed to create and mount the disk image
+  init: true
+  stop_grace_period: 1m # Time to clean up when you stop a build
+  volumes:
+    - .:/project # Reads config.env and customize/, writes output/
+    - work:/work # Cache that makes the next build faster
+
 services:
+  studio:
+    <<: *pi-image
+    command: studio
+    ports:
+      - 127.0.0.1:8080:8080 # Only this computer can open it
+
   pi:
-    build: .
-    pull_policy: build # Pick up changes after a "git pull"; instant when nothing changed
-    privileged: true # Needed to create and mount the disk image
-    init: true
-    volumes:
-      - .:/project # Reads config.env and customize/, writes output/
-      - work:/work # Cache that makes the next build faster
+    <<: *pi-image
+    profiles: [terminal]
 
 volumes:
   work:

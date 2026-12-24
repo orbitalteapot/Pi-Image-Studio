@@ -1,0 +1,9 @@
+services:
+  uptimekuma:
+    image: louislam/uptime-kuma:2
+    container_name: uptimekuma
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./data:/app/data

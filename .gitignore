@@ -3,4 +3,10 @@ config.env
 
 # Finished images and build logs
 output/
+
+# Pictures you add in Studio
+customize/splash/logo.*
+customize/splash/animation.*
+customize/wallpaper.*
+
 __pycache__/

@@ -1,0 +1,21 @@
+[Unit]
+Description=Your first-boot.sh
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/pi-image/first-boot.done
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/local/lib/pi-image/first-boot
+Environment=HOME=/root FIRST_USER_NAME=@USER@ DEBIAN_FRONTEND=noninteractive
+Restart=on-failure
+RestartSec=60
+RestartSteps=6
+RestartMaxDelaySec=1h
+# Only first-boot hears that the Pi shuts down. Your script gets this long to finish.
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

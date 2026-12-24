@@ -1,0 +1,18 @@
+#!/bin/bash
+# Runs your first-boot.sh once, on the Pi itself, when the internet works. If it fails
+# it is tried again, also after a restart. What it prints: journalctl -u pi-image-first-boot
+
+# Having a network doesn't mean that names can be looked up yet. And a Pi without a clock
+# battery starts with the wrong time, which breaks https.
+while ((SECONDS < 180)); do
+	timeout 5 getent ahosts deb.debian.org > /dev/null &&
+		[[ $(timedatectl show -p NTPSynchronized --value) == yes ]] && break
+	sleep 2
+done
+
+# If your script ends with "reboot", still write down below that it is done. Otherwise it
+# would run and restart the Pi forever.
+trap : TERM
+bash /usr/local/lib/pi-image/first-boot.sh < /dev/null || exit 1
+mkdir -p /var/lib/pi-image && touch /var/lib/pi-image/first-boot.done
+systemctl disable pi-image-first-boot.service

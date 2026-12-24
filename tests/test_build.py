@@ -1,0 +1,215 @@
+import json
+import os
+import signal
+import threading
+import time
+import unittest
+from contextlib import nullcontext, suppress
+from pathlib import Path
+from unittest import mock
+
+from support import ROOT, ProjectTest, values
+
+from piimage import build
+from piimage.start_page import write_start_page
+
+# Behaves like pi-gen's build.sh, without making a system
+PIGEN = r"""#!/bin/bash -e
+echo "[12:00:00] Begin /pi-gen/arm64"
+for stage in $STAGE_LIST "$PWD/export-image"; do
+	echo "[12:00:0$((++n))] Begin $stage"
+	[ ! -f "$stage/SKIP" ] || continue
+	printf 'Reading 5%%\rReading 100%%\n'
+	EXTRA
+	echo "[12:00:0$n] End $stage"
+done
+echo "pass=$FIRST_USER_PASS host=$TARGET_HOSTNAME wifi=$WPA_PASSWORD layout=$KEYBOARD_LAYOUT"
+mkdir -p "$WORK_DIR" "$DEPLOY_DIR"
+echo image > "$DEPLOY_DIR/$IMG_FILENAME.img.xz"
+echo info > "$DEPLOY_DIR/$IMG_FILENAME.info"
+"""
+
+
+def running_groups() -> set[int]:
+    groups = set()
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(OSError):  # Ended in the meantime
+            state, _parent, group = path.read_text().rpartition(")")[2].split()[:3]
+            if state != "Z":  # Ended too
+                groups.add(int(group))
+    return groups
+
+
+class Building(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        self.work, self.pigen, self.events = self.temporary / "work", self.temporary / "pi-gen", []
+        self.work.mkdir()
+        for number in range(6):
+            (self.pigen / f"arm64/stage{number}").mkdir(parents=True)
+        self.pigen_does(":")
+        for name, value in (("WORK", self.work), ("PIGEN", self.pigen), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
+                            ("prepare", lambda values, project, out: out.mkdir())):
+            patch = mock.patch.object(build, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def pigen_does(self, extra: str) -> None:
+        script = self.pigen / "arm64/build.sh"
+        script.write_text(PIGEN.replace("EXTRA", extra))
+        script.chmod(0o755)
+
+    def build(self, **changed: str):
+        self.events.clear()
+        return build.build(values(SPLASH="default", **changed), self.project, self.events.append)
+
+    def of(self, kind: str) -> list[dict]:
+        return [event for event in self.events if event["type"] == kind]
+
+    def test_first_build(self):
+        with mock.patch.dict(os.environ, {"WPA_PASSWORD": "secret-wifi"}):
+            image = self.build(FIRST_USER_PASS="secret-login", TARGET_HOSTNAME="mypi", KEYBOARD_KEYMAP="no")
+        self.assertRegex(image.name, r"^mypi-lite-arm64-\d{4}-\d\d-\d\d\.img\.xz$")
+        self.assertEqual(image.read_text(), "image\n")
+        steps = ["prepare", "stage0", "stage1", "stage2", "stage-custom", "export-image"]
+        self.assertEqual([step["key"] for step in self.of("plan")[0]["steps"]], steps)
+        self.assertEqual([step["key"] for step in self.of("step")], steps)
+        self.assertEqual(self.of("step")[1]["time"], "12:00:01")
+        lines = [event["line"] for event in self.of("log")]
+        self.assertIn("Reading 100%", lines)
+        self.assertIn("pass=replaced-later host=raspberrypi wifi= layout=Norwegian", lines)
+        self.assertEqual({name for name in os.listdir(self.project / "output")}, {image.name, "build.log", "START-HERE.html"})
+        self.assertEqual(self.events[-1]["type"], "done")
+        self.assertFalse((self.temporary / "prepared").exists())
+        self.assertNotIn("secret", (self.project / "output/build.log").read_text() + json.dumps(self.events))
+
+    def test_second_build_is_quicker(self):
+        self.build()
+        self.build(FIRST_USER_PASS="other", TARGET_HOSTNAME="other", APPS="git")
+        plan = self.of("plan")[0]
+        self.assertTrue(plan["reused"])
+        self.assertEqual([(step["key"], step["seconds"]) for step in plan["steps"]], [("prepare", 1), ("stage-custom", 1), ("export-image", 1)])
+        self.assertEqual([step["key"] for step in self.of("step")], ["prepare", "stage-custom", "export-image"])
+        self.build(FIRST_USER_NAME="ola")
+        self.assertFalse(self.of("plan")[0]["reused"])
+        saved = self.work / "build/base.json"
+        saved.write_text(json.dumps(json.loads(saved.read_text()) | {"started": 0}))
+        self.build(FIRST_USER_NAME="ola")
+        self.assertFalse(self.of("plan")[0]["reused"])
+
+    def test_continues_after_the_last_finished_stage(self):
+        self.pigen_does('mkdir -p "$WORK_DIR/$(basename "$stage")/rootfs"; [ $n != 3 ] || exit 1')
+        with self.assertRaises(build.BuildError):
+            self.build()
+        self.pigen_does('[ "$stage" != "$PWD/stage2" ] || [ ! -e "$WORK_DIR/stage2" ]; mkdir -p "$WORK_DIR/$(basename "$stage")/rootfs"')
+        self.build()
+        self.assertEqual([step["key"] for step in self.of("step")], ["prepare", "stage2", "stage-custom", "export-image"])
+        self.build(IMAGE_TYPE="desktop")
+        self.assertEqual([step["key"] for step in self.of("step")], ["prepare", "stage3", "stage4", "stage-custom", "export-image"])
+        self.build()  # Back to Lite, which has nothing left to do
+        self.assertEqual([step["key"] for step in self.of("step")], ["prepare", "stage-custom", "export-image"])
+        # Other settings: what is there doesn't count, also when that build fails right away
+        self.pigen_does("exit 1")
+        with self.assertRaises(build.BuildError):
+            self.build(FIRST_USER_NAME="ola")
+        self.pigen_does(":")
+        self.build()
+        self.assertFalse(self.of("plan")[0]["reused"])
+
+    def test_failure(self):
+        for extra, message in (
+            ('echo "E: Unable to locate package vmi"; exit 1', 'There is no package called "vmi"'),
+            ('echo "[12:00:00] Running your setup.sh"; echo oops; echo "[12:00:00] Build failed"; exit 1', "Your customize/setup.sh stopped"),
+            ('echo "[12:00:00] Running your setup.sh"; seq 500; exit 1', "Your customize/setup.sh stopped"),
+            ('echo "[12:00:00] Installing packages: vim"; echo "E: Unmet dependencies"; exit 1', "packages couldn't be installed"),
+            ('echo "E: Version \'9\' for \'vim\' was not found"; exit 1', 'Version 9 of the package "vim"'),
+            ('echo "[12:00:00] Setting up samba"; echo oops; exit 1', "Setting up Shared folder didn't work"),
+            ("exit 1", "The build stopped with an error"),
+        ):
+            self.pigen_does(extra)
+            with self.assertRaisesRegex(build.BuildError, message) as caught:
+                self.build()
+            self.assertTrue(caught.exception.log)
+            self.assertTrue((self.project / "output/build.log").exists())
+            self.assertEqual(self.of("done"), [])
+
+    def test_no_image(self):
+        self.pigen_does("exit 0")
+        with self.assertRaisesRegex(build.BuildError, "without creating an image"):
+            self.build()
+
+    def test_only_one_at_a_time(self):
+        with build.only_one(), self.assertRaisesRegex(build.BuildError, "already running"):
+            self.build()
+
+    def test_stopping_ends_everything_pigen_started(self):
+        self.pigen_does(f"echo $$ > {self.work}/pid; sleep 60")
+
+        def stop(*_args):
+            raise build.Stopped
+
+        old = signal.signal(signal.SIGUSR1, stop)
+        self.addCleanup(signal.signal, signal.SIGUSR1, old)
+        threading.Timer(1, os.kill, (os.getpid(), signal.SIGUSR1)).start()
+        started = time.monotonic()
+        with self.assertRaises(build.Stopped):
+            self.build()
+        self.assertLess(time.monotonic() - started, 8)
+        time.sleep(0.2)
+        self.assertNotIn(int((self.work / "pid").read_text()), running_groups())
+
+    def test_a_forgotten_program_does_not_keep_the_build_waiting(self):
+        # It keeps the output open, like gpg-agent. stop_leftovers finds it because it runs inside the system
+        def stop_it():
+            with suppress(OSError):
+                os.kill(int((self.work / "pid").read_text()), signal.SIGKILL)
+
+        with mock.patch.object(build, "stop_leftovers", stop_it):
+            self.pigen_does(f"[ -f {self.work}/pid ] || {{ setsid sleep 60 & echo $! > {self.work}/pid; }}")
+            started = time.monotonic()
+            self.build()
+        self.assertLess(time.monotonic() - started, 10)
+
+
+class StartPage(ProjectTest):
+    def page(self, apps: tuple[str, ...] = (), **changed: str) -> str:
+        path = self.temporary / "page.html"
+        write_start_page(path, values(TARGET_HOSTNAME="mypi", **{"SPLASH": "default", **changed}), apps, "mypi.img.xz", self.project)
+        return path.read_text(encoding="utf-8")
+
+    def test_says_how_to_log_in(self):
+        page = self.page(("docker", "cockpit", "homeassistant", "pihole", "samba"))
+        for text in ("mypi.img.xz", "ssh kari@mypi.local", '<a href="https://mypi.local:9090">', "http://mypi.local:8123", r"\\mypi.local\Shared",
+                     "<code>docker run --rm hello-world</code>", "downloads Home Assistant and Pi-hole the first time"):
+            self.assertIn(text, page)
+        self.assertIn("SSH is off", self.page(ENABLE_SSH="0"))
+
+    def test_has_no_secrets(self):
+        page = self.page(FIRST_USER_PASS="secret-1", WPA_PASSWORD="secret-2", WPA_ESSID="Home", CONNECT_KEY="rpuak_secret-3")
+        self.assertNotIn("secret-", page)
+
+    def test_trouble(self):
+        page = self.page(SPLASH="orbit")
+        for text in ("mypi.local isn&#x27;t found", "ssh-keygen -R mypi.local", "press Esc"):
+            self.assertIn(text, page)
+        page = self.page(ENABLE_SSH="0")
+        self.assertNotIn("ssh-keygen", page)
+        self.assertNotIn("press Esc", page)
+
+    def test_the_logo_may_disappear_during_the_build(self):
+        self.assertIn("mypi is ready", self.page(SPLASH="custom"))
+
+    def test_escapes_everything(self):
+        page = self.page(WPA_ESSID="<script>&", KIOSK_URL="https://x/?a=1&b='2'")
+        self.assertIn("&lt;script&gt;&amp;", page)
+        self.assertNotIn("<script", page)
+        self.assertIn('href="https://x/?a=1&amp;b=&#x27;2&#x27;"', page)
+
+
+class Compose(unittest.TestCase):
+    def test_studio_is_only_for_this_computer(self):
+        self.assertIn("127.0.0.1:8080:8080", (ROOT / "compose.yaml").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

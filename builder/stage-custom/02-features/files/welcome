@@ -1,0 +1,89 @@
+#!/bin/bash
+# The dashboard you see after logging in. Runs as root, and has to be quick.
+# To turn it off: sudo chmod -x /etc/update-motd.d/20-pi-image
+export LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+folder=/usr/local/share/pi-image
+label=$'\e[36m' dim=$'\e[90m' bold=$'\e[1m' reset=$'\e[0m'
+green=$'\e[32m' yellow=$'\e[33m' red=$'\e[31m'
+
+# level NUMBER WARN BAD: the colour that goes with a number
+level() {
+	if (($1 >= $3)); then colour=$red; elif (($1 >= $2)); then colour=$yellow; else colour=$green; fi
+}
+
+# meter PERCENT: a small bar, for example ████░░░░░░
+meter() {
+	local full=$((($1 + 5) / 10)) blocks=██████████ rest=░░░░░░░░░░
+	level "$1" 75 90
+	bar="$colour${blocks:0:full}$dim${rest:full:10}$reset"
+}
+
+# row LABEL TEXT LABEL TEXT: two columns. Text without colours, so the columns stay straight
+row() { printf '  %s%-9s%s%-31s%s%-8s%s%s\n' "$label" "$1" "$reset" "$2" "$label" "$3" "$reset" "$4"; }
+
+gb() { printf -v size '%d.%d' $(($1 / 1048576)) $(($1 % 1048576 * 10 / 1048576)); }
+
+model=$(uname -m)
+[[ ! -r /proc/device-tree/model ]] || IFS= read -r -d '' model < /proc/device-tree/model
+. /etc/os-release
+[[ ! -r /etc/debian_version ]] || PRETTY_NAME="Debian $(< /etc/debian_version)"
+
+read -r seconds _ < /proc/uptime
+minutes=$((${seconds%.*} / 60))
+if ((minutes >= 1440)); then
+	up="$((minutes / 1440)) d $((minutes % 1440 / 60)) h"
+elif ((minutes >= 60)); then
+	up="$((minutes / 60)) h $((minutes % 60)) min"
+else
+	up="$minutes min"
+fi
+read -r load _ < /proc/loadavg
+
+while read -r name value _; do
+	case $name in MemTotal:) total=$value ;; MemAvailable:) free=$value ;; esac
+done < /proc/meminfo
+gb $((total - free)) && memory=$size
+gb "$total" && memory+=" of $size GB"
+meter $(((total - free) * 100 / total)) && memory="$bar $memory"
+
+read -r _ disk_total disk_used _ percent _ < <(df -kP / | tail -n 1)
+gb "$disk_used" && disk=$size
+gb "$disk_total" && disk+=" of $size GB"
+meter "${percent%\%}" && disk="$bar $disk"
+
+temperature=unknown
+if read -r value 2> /dev/null < /sys/class/thermal/thermal_zone0/temp; then
+	level $((value / 1000)) 65 80
+	temperature="$colour$((value / 1000)) °C$reset"
+fi
+
+address=$(ip -4 -o addr show scope global 2> /dev/null | awk '$2 !~ /^(docker|br-|veth)/ {sub("/.*", "", $4); print $4; exit}')
+
+echo
+if [[ -r $folder/banner ]] && (($(tput cols 2> /dev/null || echo 80) >= 80)); then sed 's/^/  /' "$folder/banner"; fi
+printf '\n  %s%s%s  %s%s%s\n\n' "$bold" "$model" "$reset" "$dim" "$PRETTY_NAME" "$reset"
+row Address "${address:-no network}" Memory "$memory"
+row Name "$HOSTNAME.local" Disk "$disk"
+row Running "$up, load $load" Temp "$temperature"
+
+if [[ -r $folder/links ]]; then
+	echo
+	while IFS=$'\t' read -r name link; do
+		printf '  %s%-16s%s%s\n' "$label" "$name" "$reset" "${link//\{host\}/$HOSTNAME.local}"
+	done < "$folder/links"
+fi
+
+notes=()
+if [[ -d /etc/systemd/system/multi-user.target.wants ]] && compgen -G '/etc/systemd/system/multi-user.target.wants/compose@*' > /dev/null; then
+	starting=$(systemctl list-units --plain --no-legend --state=activating 'compose@*' 2> /dev/null | sed -E 's/^compose@([^ ]*)\.service.*/\1/' | paste -sd ' ')
+	[[ -z $starting ]] || notes+=("Still downloading: $starting. This can take a while the first time.")
+fi
+if command -v vcgencmd > /dev/null; then
+	flags=$(timeout 1 vcgencmd get_throttled 2> /dev/null)
+	flags=${flags#*=}
+	[[ $flags != 0x* ]] || ((!(flags & 0x10001))) || notes+=("The power supply is too weak. Use the one made for your Pi.")
+fi
+[[ ! -e /run/reboot-required ]] || notes+=("Updates need a restart: sudo reboot")
+for note in "${notes[@]}"; do printf '\n  %s%s%s\n' "$yellow" "$note" "$reset"; done
+echo
+exit 0 # If a script here fails, nothing is shown at all

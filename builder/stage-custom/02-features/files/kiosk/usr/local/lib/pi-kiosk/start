@@ -1,0 +1,36 @@
+#!/bin/sh
+# Starts the screen (cage) and runs the browser in it. Used by pi-kiosk.service.
+
+export XKB_DEFAULT_MODEL="$XKBMODEL" XKB_DEFAULT_LAYOUT="$XKBLAYOUT"
+export XKB_DEFAULT_VARIANT="$XKBVARIANT" XKB_DEFAULT_OPTIONS="$XKBOPTIONS"
+
+# Without this, cage doesn't start when no keyboard, mouse or touchscreen is connected
+export WLR_LIBINPUT_NO_DEVICES=1
+export LIBSEAT_BACKEND=logind
+
+# The same graphics settings as the Raspberry Pi desktop (/usr/bin/labwc-pi)
+if raspi-config nonint is_pi 2> /dev/null; then
+	export WLR_DRM_FORCE_LIBLIFTOFF=1
+	raspi-config nonint gpu_has_mmu || export WLR_RENDERER=pixman
+fi
+
+# Only the path works: cage ignores XCURSOR_THEME
+if [ "$KIOSK_CURSOR" != yes ]; then
+	export XCURSOR_PATH=/usr/local/share/pi-kiosk/no-cursor
+fi
+
+# Waits until the web page can be reached, so nobody sees "No internet" while Wi-Fi is
+# still connecting, or a certificate error while the clock isn't set. After about two
+# minutes it opens anyway, so the browser can show what is wrong.
+wait_for_page() {
+	for _ in $(seq 60); do
+		case $(curl -gsLo /dev/null --connect-timeout 5 --max-time 10 -w '%{http_code}' "$KIOSK_URL") in
+			000 | 502 | 503 | 504) sleep 2 ;;
+			*) break ;;
+		esac
+	done
+	touch /run/pi-kiosk/ready.js # start.html looks for this file
+}
+case $KIOSK_URL in http://* | https://*) wait_for_page & ;; esac
+
+exec cage -- /usr/local/lib/pi-kiosk/browser

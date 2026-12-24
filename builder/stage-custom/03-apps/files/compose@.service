@@ -1,0 +1,25 @@
+# Starts the Docker app in /opt/compose/<name>. After changing its compose.yaml:
+#   sudo systemctl restart compose@<name>
+[Unit]
+Description=Docker app %i
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+ConditionPathExists=/opt/compose/%i/compose.yaml
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/compose/%i
+# Downloads the app the first time. After that Docker itself also starts it at boot,
+# so it works without internet.
+ExecStart=/usr/bin/docker compose up --detach --remove-orphans --quiet-pull
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+Restart=on-failure
+RestartSec=15
+RestartSteps=5
+RestartMaxDelaySec=5min
+
+[Install]
+WantedBy=multi-user.target

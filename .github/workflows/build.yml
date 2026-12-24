@@ -25,16 +25,24 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Lint
-        run: shellcheck -x builder/pi-image builder/*.sh builder/stage-custom/*.sh builder/stage-custom/*/*.sh customize/setup.sh tests/run.sh
+        run: |
+          shellcheck -x -P SCRIPTDIR builder/stage-custom/*.sh builder/stage-custom/*/*.sh customize/*.sh
+          shellcheck -s bash builder/apps/*.sh builder/stage-custom/0*/files/*.{sh,bash}
+          shellcheck builder/stage-custom/02-features/files/{welcome,kiosk/usr/local/lib/pi-kiosk/*} builder/stage-custom/04-yours/files/first-boot
 
       - name: Build the container
         run: docker compose build
 
       - name: Run the tests in the container
-        run: docker compose run --rm --entrypoint tests/run.sh pi
+        run: docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests
 
       - name: Check a minimal configuration
         run: docker compose run --rm -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi check
+
+      - name: Start Studio
+        run: |
+          docker compose up --detach
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080 | grep "Pi Image Studio"
 
   # Builds a real image. Start it from the Actions tab before updating pi-gen.
   image:

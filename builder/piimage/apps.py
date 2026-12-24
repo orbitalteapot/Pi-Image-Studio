@@ -59,7 +59,7 @@ APPS: dict[str, App] = {
     "kodi": App("Kodi", "Media centre for your TV", "Media", ("kodi",), recommends=True, megabytes=850,
                 usage="Starts on the TV by itself with Lite. On the desktop it's in the menu"),
     "jellyfin": App("Jellyfin", "Stream your own films and music, like a private Netflix", "Media", container=True, only_64bit=True,
-                    ports=("8096/tcp",), link="http://{host}:8096", usage="Put films in /srv/shared"),
+                    ports=("8096/tcp", "7359/udp"), link="http://{host}:8096", usage="Put films in /srv/shared"),
     "dlna": App("TV media server", "Smart TVs find your films and music by themselves", "Media", ("minidlna",), megabytes=174,
                 ports=("8200/tcp", "1900/udp"), usage="Choose your Pi as a source on the TV. Put films in /srv/shared"),
     "airplay": App("AirPlay speaker", "Play sound from an iPhone or Mac", "Media", ("shairport-sync",), megabytes=13,

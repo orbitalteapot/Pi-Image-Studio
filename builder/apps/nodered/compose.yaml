@@ -1,0 +1,13 @@
+services:
+  nodered:
+    image: nodered/node-red:latest-22 # The newest version. "latest" doesn't work on 32-bit
+    container_name: nodered
+    restart: unless-stopped
+    ports:
+      - "1880:1880"
+    extra_hosts:
+      - "${PI_NAME}.local:host-gateway" # So it finds other apps on this Pi, such as MQTT
+    environment:
+      TZ: ${TIMEZONE:-UTC}
+    volumes:
+      - ./data:/data

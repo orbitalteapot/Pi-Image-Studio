@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .apps import APPS, with_docker
+from .apps import APPS, PRESETS, with_docker
 from .themes import THEMES
 
 ZONEINFO = Path("/usr/share/zoneinfo")
@@ -116,7 +116,9 @@ def check_user(value: str) -> str | None:
 
 
 def check_password(value: str) -> str | None:
-    return "is missing: choose a password" if value in ("", "supersecretpassword") else None
+    if value in ("", "supersecretpassword"):
+        return "is missing: choose a password"
+    return "is too long: use at most 256 characters" if len(value.encode()) > 256 else None  # openssl drops the rest
 
 
 def check_wifi_name(value: str) -> str | None:
@@ -140,6 +142,13 @@ def check_addresses(value: str) -> str | None:
     except ValueError:
         return "must be an address such as 192.168.1.1"
     return None
+
+
+def check_page(value: str) -> str | None:
+    if value.rstrip("/") == PRESETS["kiosk"].values["KIOSK_URL"]:
+        return "is still the example. Type the address of the page you want to show"
+    rule = r"(https?|file)://[!#-%'-;=?-\[\]_a-z~&@]+"
+    return None if re.fullmatch(rule, value) else "must be a web address that starts with http:// or https://"
 
 
 def check_apps(value: str) -> str | None:
@@ -174,13 +183,13 @@ DESKTOP = ("IMAGE_TYPE", ("desktop", "full"))
 
 GROUPS: tuple[Group, ...] = (
     Group("image", "Your Pi", "What to build, and for which model", (
-        Setting("IMAGE_TYPE", "System", "choice", "lite", base=True, options=(
+        Setting("IMAGE_TYPE", "System", "choice", "lite", options=(
             ("lite", "Lite", "No desktop. Best for servers and projects, and fastest to build"),
             ("desktop", "Desktop", "The Raspberry Pi desktop with a web browser"),
             ("full", "Desktop + apps", "Everything, including LibreOffice. Slowest to build"))),
         Setting("ARCH", "Model", "choice", "arm64", base=True, options=(
             ("arm64", "Pi 3, 4, 5, Zero 2 W", "64-bit. Also Pi 400 and 500"),
-            ("armhf", "Pi 1, 2, Zero, Zero W", "32-bit. Works on every model"))),
+            ("armhf", "Pi 1, 2, Zero, Zero W", "32-bit. Works on every model, but apps in Docker need a Pi 2 or newer"))),
         Setting("TARGET_HOSTNAME", "Name on the network", default="raspberrypi", help="You reach your Pi at <name>.local",
                 check=matches(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", "can only contain letters, numbers and dashes, and can't start or end with a dash")),
     )),
@@ -228,8 +237,8 @@ GROUPS: tuple[Group, ...] = (
             *((key, theme.label, theme.description) for key, theme in THEMES.items()),
             ("default", "Raspberry Pi", "Leave it the way Raspberry Pi OS has it"),
             ("text", "Text", "Show all the messages, useful for finding problems"))),
-        Setting("SPLASH_COLOR", "Colour", "colour", "#00e5a0", check=COLOUR, needs=SPLASH_ON),
-        Setting("SPLASH_BACKGROUND", "Background", "colour", "#0a0c14", check=COLOUR, needs=SPLASH_ON),
+        Setting("SPLASH_COLOR", "Colour", "colour", "#00e5a0", check=COLOUR, help="Also for the welcome text and the desktop"),
+        Setting("SPLASH_BACKGROUND", "Background", "colour", "#0a0c14", check=COLOUR),
         Setting("SPLASH_TEXT", "Text", check=check_text(40), needs=SPLASH_ON, help="Shown under the animation. Empty = no text", placeholder="My Pi"),
         switch("SPLASH_PROGRESS", "Progress bar", default="1", needs=SPLASH_ON),
     )),
@@ -251,8 +260,7 @@ GROUPS: tuple[Group, ...] = (
                 check=matches("[0-9]{1,3}", "must be a number of minutes, or 0 for never")),
     )),
     Group("kiosk", "Kiosk", "Turn the Pi into a screen that shows one web page", (
-        Setting("KIOSK_URL", "Web page", placeholder="https://example.com", help="Fills the whole screen as soon as the Pi starts. Empty = off",
-                check=matches(r"(https?|file)://[!#-%'-;=?-\[\]_a-z~&@]+", "must be a web address that starts with http:// or https://")),
+        Setting("KIOSK_URL", "Web page", placeholder="https://example.com", help="Fills the whole screen as soon as the Pi starts. Empty = off", check=check_page),
         Setting("KIOSK_ZOOM", "Zoom", "choice", "1", advanced=True, options=(
             ("1", "100%", ""), ("1.25", "125%", ""), ("1.5", "150%", ""), ("2", "200%", ""), ("3", "300%", ""))),
         switch("KIOSK_CURSOR", "Show the mouse pointer", advanced=True),
@@ -270,7 +278,7 @@ GROUPS: tuple[Group, ...] = (
             ("default", "Leave as it is", ""),
             ("device", "For a device", "Free for a GPS or another serial device"),
             ("console", "For logging in", "Log in with a serial cable, even without a network or screen"))),
-        Setting("SCREEN_ROTATION", "Turn the screen", "choice", "0", options=(("0", "Normal", ""), ("90", "90° right", ""), ("180", "Upside down", ""), ("270", "90° left", ""))),
+        Setting("SCREEN_ROTATION", "Turn the picture", "choice", "0", help="If your screen is mounted sideways. Doesn't turn Kodi", options=(("0", "Normal", ""), ("90", "90° right", ""), ("180", "Upside down", ""), ("270", "90° left", ""))),
         Setting("FAN_PIN", "Fan on GPIO", placeholder="14", advanced=True, help="Starts the fan at 60 °C. Pi 5 controls its own fan without this",
                 check=lambda v: None if v.isascii() and v.isdigit() and 2 <= int(v) <= 27 else "must be a GPIO number from 2 to 27"),
         switch("DISABLE_BLUETOOTH", "Turn Bluetooth off"),
@@ -313,7 +321,7 @@ def is_used(setting: Setting, values: Values) -> bool:
 def problem_with(name: str, value: str) -> str | None:
     """What is wrong with one value, or None."""
     setting = SETTINGS[name]
-    if "\n" in value or "\r" in value or "\0" in value:
+    if "\0" in value or len(f"{value}.".splitlines()) > 1:  # Also the unusual ones, as parse() would split there
         return "can't contain line breaks"
     if not value and name not in REQUIRED:
         return None
@@ -338,13 +346,21 @@ def check(values: Values) -> dict[str, str]:
         also("WPA_ESSID", "is missing, but there is a Wi-Fi password")
     if values["STATIC_IP"] and not values["STATIC_GATEWAY"]:
         also("STATIC_GATEWAY", "is needed with a fixed IP address. It's usually your router's address")
+    if values["STATIC_IP"] and not problems.keys() & {"STATIC_IP", "STATIC_GATEWAY"}:
+        gateway, fixed = split_list(values["STATIC_GATEWAY"]), ipaddress.IPv4Interface(values["STATIC_IP"])
+        if len(gateway) != 1 or ipaddress.IPv4Address(gateway[0]) not in fixed.network:
+            also("STATIC_GATEWAY", "must be one address in the same network as the fixed IP address")
+        elif gateway[0] == str(fixed.ip):
+            also("STATIC_IP", "is the address of your router. Choose another one for the Pi")
     if values["STATIC_IP"] and values["STATIC_DEVICE"] == "wifi" and not values["WPA_ESSID"]:
         also("STATIC_DEVICE", "is Wi-Fi, but there is no Wi-Fi name")
     if values["HOTSPOT_NAME"] and values["WPA_ESSID"]:
         also("HOTSPOT_NAME", "can't be used together with a Wi-Fi name: the Pi can join a network or make one")
     if values["HOTSPOT_NAME"] and not values["HOTSPOT_PASSWORD"]:
         also("HOTSPOT_PASSWORD", "is missing: choose one, so strangers can't join")
-    if values["SERIAL_PORT"] != "default" and values["FAN_PIN"] in ("14", "15"):
+    if values["HOTSPOT_NAME"] and "pihole" in split_list(values["APPS"]):
+        also("HOTSPOT_NAME", "can't be used together with Pi-hole: both want to answer DNS questions")
+    if values["SERIAL_PORT"] != "default" and values["FAN_PIN"].lstrip("0") in ("14", "15"):
         also("FAN_PIN", "can't be 14 or 15 together with the serial port, which uses those pins")
     if values["DISABLE_WIFI"] == "1" and (values["WPA_ESSID"] or values["HOTSPOT_NAME"]):
         also("DISABLE_WIFI", "is on, but you also asked for a Wi-Fi network")
