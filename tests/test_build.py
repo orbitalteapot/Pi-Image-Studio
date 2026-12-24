@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -167,9 +168,35 @@ class Building(ProjectTest):
             (self.work / "pi-gen/arm64/build.sh").unlink()
             self.build(PIGEN_VERSION="newest")
             self.assertIn("two", [event["line"] for event in self.of("log")])
+            # The newest one can't be downloaded: the last one and its system are still there
+            publish("three")
+            real_git = build.git
+
+            def no_clone(*command, **options):
+                if command[0] == "clone":
+                    raise subprocess.TimeoutExpired("git", 300)
+                return real_git(*command, **options)
+
+            with mock.patch.object(build, "git", no_clone):
+                self.build(PIGEN_VERSION="newest")
+            self.assertIn("two", [event["line"] for event in self.of("log")])
+            self.assertTrue(self.of("plan")[0]["reused"])
+            self.assertIn("from your last build", self.of("note")[0]["text"])
+            # The project is a git worktree, so its .git points to a folder that isn't here
+            (self.project / ".git").write_text("gitdir: /nowhere/.git/worktrees/x\n")
+            with contextlib.chdir(self.project):
+                self.build(PIGEN_VERSION="newest")
+            self.assertIn("three", [event["line"] for event in self.of("log")])
+            # A new version that doesn't work
+            publish("four; exit 1")
+            with self.assertRaisesRegex(build.BuildError, "stopped with an error.*Tested"):
+                self.build(PIGEN_VERSION="newest")
+            publish("three")
+            self.build(PIGEN_VERSION="newest")
         # Without internet
+        self.pigen_does("echo tested")
         with mock.patch.object(build, "PIGEN_URL", str(self.temporary / "nowhere")):
-            for says, which in (("two", "from your last build"), ("tested", "that came with this project")):
+            for says, which in (("three", "from your last build"), ("tested", "that came with this project")):
                 self.build(PIGEN_VERSION="newest")
                 self.assertIn(says, [event["line"] for event in self.of("log")])
                 self.assertIn(which, self.of("note")[0]["text"])

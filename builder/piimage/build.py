@@ -173,7 +173,8 @@ class Base:
 
 def git(*command: str | Path, seconds: int) -> str:
     environment = os.environ | {"GIT_TERMINAL_PROMPT": "0"}
-    return subprocess.run(["git", *command], env=environment, check=True, capture_output=True, text=True, timeout=seconds).stdout
+    # Not in the project folder: its own .git may point to a place that isn't in the container
+    return subprocess.run(["git", *command], cwd="/", env=environment, check=True, capture_output=True, text=True, timeout=seconds).stdout
 
 
 def newest_pigen(arch: str) -> tuple[Path, str]:
@@ -183,16 +184,23 @@ def newest_pigen(arch: str) -> tuple[Path, str]:
     folder = WORK / "pi-gen" / arch
     marker = folder / ".complete"
     if not marker.exists() or marker.read_text() != commit:
+        new = folder.with_name(f"{arch}.new")  # Keeps the last one until this one is complete
+        shutil.rmtree(new, ignore_errors=True)
+        git("clone", "--quiet", "--depth", "1", "--branch", PIGEN_BRANCHES[arch], PIGEN_URL, new, seconds=300)
+        commit = git("-C", new, "rev-parse", "HEAD", seconds=30).strip()
+        (new / marker.name).write_text(commit)
         shutil.rmtree(folder, ignore_errors=True)
-        git("clone", "--quiet", "--depth", "1", "--branch", PIGEN_BRANCHES[arch], PIGEN_URL, folder, seconds=300)
-        commit = git("-C", folder, "rev-parse", "HEAD", seconds=30).strip()
-        marker.write_text(commit)
+        new.rename(folder)
     return folder, commit
+
+
+def tested_pigen(arch: str) -> tuple[Path, str]:
+    return PIGEN / arch, os.environ.get(f"PIGEN_{arch.upper()}", "unknown")
 
 
 def choose_pigen(values: Values, emit: Emit) -> tuple[Path, str]:
     arch = values["ARCH"]
-    tested = PIGEN / arch, os.environ.get(f"PIGEN_{arch.upper()}", "unknown")
+    tested = tested_pigen(arch)
     if values["PIGEN_VERSION"] == "tested":
         return tested
     try:
@@ -367,6 +375,9 @@ def interesting(lines: Iterable[str]) -> list[str]:
     return [line for line in lines if not re.match(r"\[[\d:]{8}\] (Begin|End) ", line)][-25:]
 
 
+UNKNOWN_REASON = "The build stopped with an error."
+
+
 def why(lines: list[str], doing: str) -> str:
     """What to tell the user when pi-gen stopped. doing is the last thing it said it started."""
     for line in reversed(lines[-50:]):
@@ -379,7 +390,7 @@ def why(lines: list[str], doing: str) -> str:
         return "Some of the packages couldn't be installed."
     if app := APPS.get(doing.removeprefix("Setting up ")):
         return f"Setting up {app.label} didn't work."
-    return "The build stopped with an error."
+    return UNKNOWN_REASON
 
 
 def build(values: Values, project: Path, emit: Emit) -> Path:
@@ -445,7 +456,11 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
                         if step and step[1] in steps.keys:
                             steps.begin(step[1], clock)
     except subprocess.CalledProcessError:
-        raise BuildError(why(list(last), doing), interesting(last)) from None
+        reason = why(list(last), doing)
+        if reason == UNKNOWN_REASON and commit != tested_pigen(arch)[1]:
+            reason += (" Raspberry Pi's build tool is newer than the one this project was tested with. If this keeps happening, choose"
+                       ' "Tested" for it under Advanced, or PIGEN_VERSION="tested" in config.env.')
+        raise BuildError(reason, interesting(last)) from None
 
     found = [path for path in (WORK / "deploy").glob(f"{environment['IMG_FILENAME']}*") if path.name.endswith((".img", ".img.xz", ".img.gz", ".zip"))]
     if not found:
