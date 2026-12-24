@@ -44,3 +44,14 @@ bash -e /pi-image-setup.sh < /dev/null
 EOF
 	rm -f "${ROOTFS_DIR}/pi-image-setup.sh"
 fi
+
+# pi-gen's last step runs this too, but then it pauses for as long as the computer is
+# busy, which can be forever. When it has already been done there is nothing to wait for.
+on_chroot << 'EOF'
+[ ! -f /usr/lib/systemd/system/apt-listchanges.service ] || python3 -c '
+import sys
+import apt_listchanges.populate_database as seen
+seen.MAX_LOAD_AVG = float("inf")
+sys.argv = ["seen", "--profile", "apt"]
+sys.exit(seen.main())'
+EOF
