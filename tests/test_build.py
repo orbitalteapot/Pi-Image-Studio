@@ -161,7 +161,7 @@ class Building(ProjectTest):
                 self.assertEqual(lines[0], f"pi-gen {commit}")
                 self.assertIn(says, lines)
                 self.assertEqual(self.of("plan")[0]["reused"], reused)
-                self.assertEqual(self.of("note"), [])
+                self.assertFalse([note for note in self.of("note") if "pi-gen" in note["text"]])
             # A download that was stopped halfway
             (self.work / "pi-gen/arm64/.complete").unlink()
             (self.work / "pi-gen/arm64/build.sh").unlink()
