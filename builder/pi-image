@@ -1,0 +1,307 @@
+#!/bin/bash
+# Entry point of the container: asks for settings, checks them and runs pi-gen.
+set -euo pipefail
+
+BUILDER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PROJECT_DIR=${PROJECT_DIR:-/project}
+CONFIG_FILE=$PROJECT_DIR/config.env
+CUSTOMIZE_DIR=$PROJECT_DIR/customize
+OUTPUT_DIR=$PROJECT_DIR/output
+WORK=/work
+RUN="docker compose run --rm pi"
+
+bold='' red='' green='' yellow='' reset=''
+if [[ -t 1 ]]; then
+	bold=$'\e[1m' red=$'\e[31m' green=$'\e[32m' yellow=$'\e[33m' reset=$'\e[0m'
+fi
+
+# shellcheck source=builder/config.sh
+source "$BUILDER_DIR/config.sh"
+# shellcheck source=builder/wizard.sh
+source "$BUILDER_DIR/wizard.sh"
+
+die() {
+	printf '\n%s%s%s\n' "$red" "$1" "$reset" >&2
+	exit 1
+}
+
+# Files we create should belong to whoever owns the project folder, not root.
+give_to_user() { chown -R --reference="$PROJECT_DIR" "$@" 2> /dev/null || true; }
+
+usage() {
+	cat <<- EOF
+		Usage: $RUN [command]
+
+		  build   Build the image (default). Asks for your settings the first time.
+		  setup   Answer the questions again
+		  check   Check config.env without building
+		  help    Show this text
+
+		Add "-e VERBOSE=1" before "pi" to see everything the build prints.
+	EOF
+}
+
+report_problems() {
+	local item
+	for item in "${NOTES[@]}"; do echo "${yellow}Note:${reset} $item"; done
+	((${#ERRORS[@]} > 0)) || return 0
+	printf '\n%sPlease fix this in config.env:%s\n' "$red" "$reset"
+	for item in "${ERRORS[@]}"; do echo "  - $item"; done
+	echo
+	echo "Or run \"$RUN setup\" to answer the questions again."
+	exit 1
+} >&2
+
+load_and_check() {
+	load_config "$CONFIG_FILE"
+	check_config || true
+	report_problems
+}
+
+summary() {
+	local ssh=off wifi=${CFG[WPA_ESSID]:-none} bits=64-bit packages=
+	[[ ${CFG[ARCH]} == arm64 ]] || bits=32-bit
+	if [[ ${CFG[ENABLE_SSH]} == 1 ]]; then
+		ssh="on, with password"
+		[[ -z ${CFG[PUBKEY_SSH_FIRST_USER]} ]] || ssh="on, with password or key"
+		[[ ${CFG[PUBKEY_ONLY_SSH]} != 1 ]] || ssh="on, with key only"
+	fi
+	[[ ! -f $CUSTOMIZE_DIR/packages.txt ]] || packages=$(package_list "$CUSTOMIZE_DIR/packages.txt")
+	cat <<- EOF
+
+		  Image     ${CFG[IMAGE_TYPE]}, $bits
+		  Hostname  ${CFG[TARGET_HOSTNAME]}
+		  Username  ${CFG[FIRST_USER_NAME]}
+		  Wi-Fi     $wifi (${CFG[WPA_COUNTRY]})
+		  SSH       $ssh
+		  Region    ${CFG[TIMEZONE_DEFAULT]}, ${CFG[LOCALE_DEFAULT]}, keyboard ${CFG[KEYBOARD_KEYMAP]}
+		  Packages  ${packages:-no extra packages}
+
+	EOF
+}
+
+# ---- Build ----
+
+BINFMT=/proc/sys/fs/binfmt_misc
+EMULATOR=
+
+# Lets this computer run the Pi's programs. Uses what is already there if it
+# works, otherwise registers our own emulator until the build ends.
+enable_emulation() {
+	local arch=$1 probe magic qemu
+	probe=$(mktemp -d)
+	mountpoint -q $BINFMT || mount -t binfmt_misc binfmt_misc $BINFMT 2> /dev/null || true
+	if arch-test -c "$probe" "$arch" > /dev/null 2>&1; then return; fi
+
+	[[ -e $BINFMT/register ]] || die "This computer can't run Raspberry Pi programs yet.
+On Linux, run \"sudo modprobe binfmt_misc\" and try again. On Windows and macOS, update Docker Desktop."
+
+	# File signatures and masks are the ones pi-gen's build-docker.sh uses
+	if [[ $arch == arm64 ]]; then
+		qemu="qemu-aarch64"
+		magic='\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00'
+	else
+		qemu="qemu-arm"
+		magic='\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00'
+	fi
+	EMULATOR=$BINFMT/$qemu-pi-image
+	[[ ! -e $EMULATOR ]] || echo -1 > "$EMULATOR"
+	printf '%s' ":$qemu-pi-image:M::$magic:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/$qemu:F" > $BINFMT/register
+	arch-test -c "$probe" "$arch" > /dev/null 2>&1 || die "Couldn't start the Raspberry Pi emulator (qemu)."
+}
+
+cleanup() {
+	[[ -z $EMULATOR || ! -e $EMULATOR ]] || echo -1 > "$EMULATOR"
+	if [[ -f $WORK/build.log ]]; then
+		cp "$WORK/build.log" "$OUTPUT_DIR/build.log"
+		give_to_user "$OUTPUT_DIR"
+	fi
+}
+
+# Everything the custom stage puts in the image
+prepare_files() {
+	local dir=$1
+	mkdir -m 700 "$dir"
+	printf '%s' "${CFG[FIRST_USER_PASS]}" | openssl passwd -6 -stdin > "$dir/password.hash"
+	if [[ -n ${CFG[WPA_ESSID]} ]]; then
+		wifi_profile "${CFG[WPA_ESSID]}" "${CFG[WPA_PASSWORD]}" > "$dir/wifi.nmconnection"
+	fi
+	: > "$dir/packages"
+	if [[ -f $CUSTOMIZE_DIR/packages.txt ]]; then
+		package_list "$CUSTOMIZE_DIR/packages.txt" > "$dir/packages"
+	fi
+	if [[ -f $CUSTOMIZE_DIR/setup.sh ]] && has_commands "$CUSTOMIZE_DIR/setup.sh"; then
+		tr -d '\r' < "$CUSTOMIZE_DIR/setup.sh" > "$dir/setup.sh"
+	fi
+}
+
+# Turns pi-gen's thousands of lines into a few steps. The log has everything.
+show_progress() {
+	local line text width
+	if [[ ${VERBOSE:-0} == 1 ]]; then
+		cat
+		return
+	fi
+	width=$(stty size <&2 2> /dev/null | cut -d' ' -f2) || true
+	width=$((${width:-80} - 4))
+	while IFS= read -r line; do
+		line=${line//$'\r'/}
+		if [[ $line =~ ^\[([0-9:]+)\]\ Begin\ .*/(stage[0-9]|stage-custom|export-image)$ ]]; then
+			[[ -z ${REUSED:-} || ${BASH_REMATCH[2]} != stage[0-9] ]] || continue
+			case ${BASH_REMATCH[2]} in
+				stage0) text="Downloading the base system" ;;
+				stage1) text="Making it bootable" ;;
+				stage2) text="Installing Raspberry Pi OS Lite" ;;
+				stage3) text="Installing the desktop" ;;
+				stage4) text="Installing desktop apps" ;;
+				stage5) text="Installing recommended apps" ;;
+				stage-custom) text="Adding your settings, packages and files" ;;
+				export-image) text="Creating the image file" ;;
+			esac
+			[[ ! -t 1 ]] || printf '\r\e[K'
+			printf '%s  %s\n' "${BASH_REMATCH[1]}" "$text"
+		elif [[ -t 1 && $line =~ ^(Get:|Unpacking|Setting\ up|I:|\[) ]]; then
+			printf '\r\e[K  %.*s' "$width" "$line"
+		fi
+	done
+	[[ ! -t 1 ]] || printf '\r\e[K'
+}
+
+build() {
+	local arch pigen commit stage stages needed free name status image started=$SECONDS
+
+	if [[ ! -f $CONFIG_FILE && -z ${FIRST_USER_NAME:-} ]]; then
+		[[ -t 0 ]] || die "There is no config.env yet. Create it by running: $RUN"
+		wizard "$CONFIG_FILE"
+		load_and_check
+		summary
+		yes_no "Build the image now?" y || exit 0
+	else
+		load_and_check
+		summary
+	fi
+
+	exec 9> $WORK/lock
+	flock -n 9 || die "Another build is already running. Wait for it to finish, or stop it."
+
+	arch=${CFG[ARCH]}
+	pigen=/pi-gen/$arch
+	commit=PIGEN_${arch^^}
+	case ${CFG[IMAGE_TYPE]} in
+		lite) stages="0 1 2" needed=12 ;;
+		desktop) stages="0 1 2 3 4" needed=35 ;;
+		full) stages="0 1 2 3 4 5" needed=60 ;;
+	esac
+
+	mkdir -p "$OUTPUT_DIR"
+	rm -f $WORK/build.log
+	trap cleanup EXIT
+	trap 'exit 130' INT TERM
+	enable_emulation "$arch"
+
+	export PREPARED_DIR=/run/pi-image CUSTOMIZE_DIR
+	rm -rf $PREPARED_DIR
+	prepare_files $PREPARED_DIR
+
+	# Settings for pi-gen. The real password, hostname and Wi-Fi are added in our
+	# own stage, so changing those doesn't rebuild everything.
+	export FIRST_USER_NAME=${CFG[FIRST_USER_NAME]} FIRST_USER_PASS=replaced-later
+	export CUSTOM_HOSTNAME=${CFG[TARGET_HOSTNAME]}
+	export TARGET_HOSTNAME=raspberrypi
+	# Without this, the Pi stops at first boot and asks for a new username
+	export DISABLE_FIRST_BOOT_USER_RENAME=1
+	export WPA_COUNTRY=${CFG[WPA_COUNTRY]}
+	export ENABLE_SSH=${CFG[ENABLE_SSH]:-0}
+	export PUBKEY_SSH_FIRST_USER=${CFG[PUBKEY_SSH_FIRST_USER]} PUBKEY_ONLY_SSH=${CFG[PUBKEY_ONLY_SSH]:-0}
+	export PASSWORDLESS_SUDO=${CFG[PASSWORDLESS_SUDO]:-0} ENABLE_CLOUD_INIT=${CFG[ENABLE_CLOUD_INIT]:-1}
+	export TIMEZONE_DEFAULT=${CFG[TIMEZONE_DEFAULT]} LOCALE_DEFAULT=${CFG[LOCALE_DEFAULT]}
+	export KEYBOARD_KEYMAP=${CFG[KEYBOARD_KEYMAP]} APT_PROXY=${CFG[APT_PROXY]:-}
+	KEYBOARD_LAYOUT=$(keyboard_name "$KEYBOARD_KEYMAP")
+	export KEYBOARD_LAYOUT GIT_HASH=${!commit}
+
+	name=${CFG[IMG_NAME]:-${CFG[TARGET_HOSTNAME]}}-${CFG[IMAGE_TYPE]}-$arch
+	export IMG_NAME=$name IMG_FILENAME ARCHIVE_FILENAME
+	IMG_FILENAME=$name-$(date +%Y-%m-%d)
+	ARCHIVE_FILENAME=$IMG_FILENAME
+	export DEPLOY_COMPRESSION=${CFG[DEPLOY_COMPRESSION]:-xz} COMPRESSION_LEVEL=${CFG[COMPRESSION_LEVEL]:-6}
+	export WORK_DIR=$WORK/build DEPLOY_DIR=$WORK/deploy
+
+	# Reuse the system from an earlier build if these settings are the same and
+	# it is less than a week old. Our own stage always runs again.
+	BASE_KEY=$(printf '%s\n' "$GIT_HASH" "${CFG[IMAGE_TYPE]}" "$FIRST_USER_NAME" "$WPA_COUNTRY" "$ENABLE_SSH" \
+		"$PUBKEY_SSH_FIRST_USER" "$PUBKEY_ONLY_SSH" "$PASSWORDLESS_SUDO" "$ENABLE_CLOUD_INIT" "$TIMEZONE_DEFAULT" \
+		"$LOCALE_DEFAULT" "$KEYBOARD_KEYMAP" "$APT_PROXY" | sha256sum | cut -d' ' -f1)
+	export BASE_KEY
+	rm -f "$pigen"/stage*/SKIP
+	if [[ -n $(find $WORK_DIR/base.key -mtime -7 2> /dev/null) && $(< $WORK_DIR/base.key) == "$BASE_KEY" ]]; then
+		echo "Reusing the system from your last build. This will be quicker."
+		REUSED=1
+		for stage in $stages; do touch "$pigen/stage$stage/SKIP"; done
+	else
+		rm -rf $WORK_DIR
+		free=$(df --output=avail -BG $WORK | tail -1 | tr -dc 0-9)
+		if ((free < needed)); then
+			echo "${yellow}Note:${reset} Docker has $free GB of free disk space. This image may need about $needed GB."
+		fi
+	fi
+	rm -rf $DEPLOY_DIR
+
+	STAGE_LIST=
+	for stage in $stages; do
+		STAGE_LIST+="$pigen/stage$stage "
+		touch "$pigen/stage$stage/SKIP_IMAGES"
+	done
+	export STAGE_LIST="$STAGE_LIST$BUILDER_DIR/stage-custom"
+
+	echo "Building. This takes a while, so feel free to do something else."
+	echo
+	status=0
+	(cd "$pigen" && ./build.sh) < /dev/null 2>&1 | tee $WORK/build.log | show_progress || status=$?
+	if ((status != 0)); then
+		echo
+		tail -n 25 $WORK/build.log
+		die "The build failed. The last lines are above, and the full log is in output/build.log."
+	fi
+
+	image=$(find $DEPLOY_DIR -maxdepth 1 -name "$IMG_FILENAME*" \( -name '*.img' -o -name '*.img.xz' -o -name '*.img.gz' -o -name '*.zip' \) -print -quit)
+	[[ -n $image ]] || die "The build finished without creating an image. See output/build.log."
+	mv "$image" "$OUTPUT_DIR/"
+	image=${image##*/}
+
+	cat <<- EOF
+
+		${green}${bold}Done in $(((SECONDS - started) / 60)) minutes!${reset} Your image is output/$image ($(du -h --apparent-size "$OUTPUT_DIR/$image" | cut -f1))
+
+		Next steps:
+		  1. Open Raspberry Pi Imager (https://www.raspberrypi.com/software/)
+		  2. Choose your Pi, then "Use custom" and pick the image. Skip the customisation
+		     step: your settings are already in the image.
+		  3. Put the card in your Pi and turn it on. The first start takes a few minutes.
+	EOF
+	if [[ $ENABLE_SSH == 1 ]]; then
+		echo "  4. Log in from another computer: ssh $FIRST_USER_NAME@$CUSTOM_HOSTNAME.local"
+	fi
+	echo
+	echo "The image contains your passwords, so don't share it."
+}
+
+[[ -d $PROJECT_DIR ]] || die "The project folder is missing. Start the build with: $RUN"
+
+case ${1:-build} in
+	build) build ;;
+	setup)
+		[[ -t 0 ]] || die "\"setup\" asks questions, so it needs a terminal. Run: $RUN setup"
+		wizard "$CONFIG_FILE"
+		;;
+	check)
+		[[ -f $CONFIG_FILE || -n ${FIRST_USER_NAME:-} ]] || die "There is no config.env yet. Create it by running: $RUN"
+		load_and_check
+		summary
+		echo "${green}Your settings look good.${reset}"
+		;;
+	help | -h | --help) usage ;;
+	*)
+		usage >&2
+		exit 1
+		;;
+esac

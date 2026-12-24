@@ -1,0 +1,7 @@
+# Extra packages to install in your image, for example:
+#
+#   git
+#   python3-pip
+#   vim
+#
+# Lines starting with # are ignored. Search for packages at https://packages.debian.org
