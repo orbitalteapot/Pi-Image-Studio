@@ -38,6 +38,11 @@ class Saving(ProjectTest):
         self.assertEqual(settings.load(path, {}).values, before)
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_reads_what_powershell_writes(self):
+        path = self.project / "config.env"
+        path.write_bytes('WPA_ESSID="Blåbær"\r\n'.encode("utf-16"))
+        self.assertEqual(settings.load(path, {}).values["WPA_ESSID"], "Blåbær")
+
     def test_environment_wins(self):
         path = self.project / "config.env"
         settings.save(path, values())
@@ -91,7 +96,10 @@ class Checking(unittest.TestCase):
             ("STATIC_IP", {"STATIC_IP": "192.168.1.1/24", "STATIC_GATEWAY": "192.168.1.1"}),
             ("HOTSPOT_NAME", {"HOTSPOT_NAME": "Pi", "HOTSPOT_PASSWORD": "hunter22", "WPA_ESSID": "Home"}),
             ("HOTSPOT_NAME", {"HOTSPOT_NAME": "Pi", "HOTSPOT_PASSWORD": "hunter22", "APPS": "pihole"}),
+            ("STATIC_IP", {"STATIC_IP": "192.168.1.50/255.255.255.0", "STATIC_GATEWAY": "192.168.1.1"}),
             ("FAN_PIN", {"FAN_PIN": "014", "SERIAL_PORT": "console"}),
+            ("FAN_PIN", {"FAN_PIN": "4", "ENABLE_1WIRE": "1"}),
+            ("FAN_PIN", {"FAN_PIN": "8", "ENABLE_SPI": "1"}),
             ("APPS", {"APPS": "vlc"}),
             ("APPS", {"APPS": "homeassistant", "ARCH": "armhf"}),
         ):
@@ -106,6 +114,10 @@ class Region(unittest.TestCase):
         for country in settings.countries():
             for name, value in settings.region_defaults(country).items():
                 self.assertIsNone(settings.problem_with(name, value), f"{country}: {name}={value}")
+
+    def test_the_largest_part_of_a_country(self):
+        self.assertEqual(settings.region_defaults("AU")["TIMEZONE_DEFAULT"], "Australia/Sydney")
+        self.assertEqual(settings.region_defaults("CA")["KEYBOARD_KEYMAP"], "us")
 
     def test_names(self):
         self.assertEqual(settings.keyboards()["gb"], "English (UK)")

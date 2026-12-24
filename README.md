@@ -10,7 +10,7 @@ Works on Windows, macOS and Linux. The only thing you need is Docker.
 
 ## Make an image
 
-**1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. You need about 12 GB of free disk space, or 35 GB for an image with a desktop.
+**1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. You need about 12 GB of free disk space, 35 GB for an image with a desktop, or 60 GB for "Desktop + apps".
 
 **2. Download this project**: [get the ZIP file](https://github.com/orbitalteapot/youtube-pi-image-gen/archive/refs/heads/main.zip) and unpack it, or use `git clone https://github.com/orbitalteapot/youtube-pi-image-gen.git`. Then open a terminal in the folder that has `compose.yaml` in it, and type:
 
@@ -31,7 +31,7 @@ Prefer the terminal? `docker compose run --rm pi` asks a few questions and build
 
 - **A starting point**: home server, smart home, kiosk, media centre, maker, coding or retro games. You can change everything afterwards.
 - **28 apps**, such as Docker, Home Assistant, Pi-hole, Jellyfin, Kodi, Node-RED, a shared folder and VS Code. They are set up and ready when the Pi starts.
-- **A boot animation** in your own colours, with your own text or logo. The preview shows exactly what you get.
+- **A boot animation** in your own colours, with your own text or logo. The preview shows what you get.
 - **A kiosk** that shows one web page on the whole screen, from power-on.
 - **The look**: desktop background, dark mode, a dock, and a dashboard that greets you when you log in.
 - **Network**: Wi-Fi, a fixed IP address, or a hotspot made by the Pi itself.

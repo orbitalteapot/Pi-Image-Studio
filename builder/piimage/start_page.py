@@ -47,13 +47,17 @@ def login_help(values: Values, host: str) -> str:
     parts = []
     if page:
         parts.append(f"<p>The screen shows {link(page)} as soon as the Pi has started.</p>")
+    desktop = values["IMAGE_TYPE"] != "lite" and not page
+    if desktop:
+        opens = "The desktop opens by itself." if values["AUTOLOGIN"] == "1" else f"When the desktop asks, log in as {code(user)} with the password you chose."
+        parts.append(f"<p>Connect a screen, a keyboard and a mouse. {opens}</p>")
     if values["ENABLE_SSH"] == "1":
         proof = "You need the SSH key you added." if values["PUBKEY_ONLY_SSH"] == "1" else "Use the password you chose. Nothing shows while you type it."
-        parts.append(f"<p>On another computer, open Terminal (on Windows: PowerShell) and type:</p><pre>ssh {escape(user)}@{escape(host)}</pre>"
+        parts.append(f"<p>{'Or to' if desktop else 'To'} log in from another computer, open Terminal there (on Windows: PowerShell) and type:</p><pre>ssh {escape(user)}@{escape(host)}</pre>"
                      f"<p>Answer <b>yes</b> the first time. {proof}</p>")
     elif values["IMAGE_TYPE"] == "lite" and "kodi" in split_list(values["APPS"]):
         parts.append("<p>Kodi starts on the TV. You can't log in on this Pi, because SSH is off. Turn it on and build again if you want to.</p>")
-    else:
+    elif not desktop:
         first = "Connect a keyboard, press Ctrl+Alt+F2," if page else "Connect a screen and a keyboard,"
         parts.append(f"<p>{first} and log in as {code(user)} with the password you chose. SSH is off.</p>")
     if values["CONNECT_KEY"]:
@@ -66,6 +70,8 @@ def app_card(key: str, host: str, user: str) -> str:
     app = APPS[key]
     address, usage = app.link.format(host=host, user=user), app.usage.format(host=host, user=user)
     how = f"<p>{link(address, address.removeprefix('http://'))}</p>" if address else ""
+    if not address and not usage and app.desktop:
+        how = "<p>It's in the menu of the desktop.</p>"
     if usage:  # Commands start with a small letter, sentences don't
         how += f"<p>{code(usage) if usage[0].islower() else escape(usage)}</p>"
     return f"<li><h3>{escape(app.label)}</h3><p class=quiet>{escape(app.description)}</p>{how}</li>"

@@ -64,7 +64,7 @@ REASONS = (
     (r"(?:E|Error): Version '(\S+)' for '(\S+)' was not found",
      r'Version \1 of the package "\2" isn\'t available. Write only the name in customize/packages.txt to get the newest one.'),
     (r"No space left on device", "The disk is full. Make room on your computer, or give Docker more disk space in its settings."),
-    (r"Temporary failure resolving|Could not resolve|Failed to fetch|Couldn't download|Connection timed out|Unable to connect",
+    (r"Temporary failure resolving|Could not resolve|Failed to fetch|Failed getting release|Couldn't download|Connection timed out|Unable to connect",
      "A download failed. Check your internet connection and try again."),
     (r"Could not reach APT_PROXY", "The download cache in APT_PROXY doesn't answer. Start it, or make the setting empty."),
     (r"unknown filesystem type|losetup failed", "This computer's system can't create disk images from Docker. Update Docker and restart your computer."),

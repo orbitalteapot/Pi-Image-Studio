@@ -118,7 +118,7 @@ def check_user(value: str) -> str | None:
 def check_password(value: str) -> str | None:
     if value in ("", "supersecretpassword"):
         return "is missing: choose a password"
-    return "is too long: use at most 256 characters" if len(value.encode()) > 256 else None  # openssl drops the rest
+    return "is too long: use at most 254 characters" if len(value.encode()) > 254 else None  # smbpasswd and openssl take no more
 
 
 def check_wifi_name(value: str) -> str | None:
@@ -136,7 +136,10 @@ def check_ip(value: str) -> str | None:
         ipaddress.IPv4Interface(value)
     except ValueError:
         return "must be an address and network size, such as 192.168.1.50/24"
-    return None if "/" in value else "needs the network size at the end, usually /24: " + value + "/24"
+    if "/" not in value:
+        return "needs the network size at the end, usually /24: " + value + "/24"
+    # Python also reads /255.255.255.0, but NetworkManager doesn't
+    return None if re.fullmatch(r"[0-9.]+/([1-9]|[12][0-9]|30)", value) else "must be an address and network size, such as 192.168.1.50/24"
 
 
 def check_addresses(value: str) -> str | None:
@@ -306,7 +309,7 @@ GROUPS: tuple[Group, ...] = (
         switch("KEEP_LOGS", "Keep logs after a restart", "Normally they are only in memory. Helps to find out why a Pi stopped", advanced=True),
     )),
     Group("advanced", "Advanced", "Most people never need these", (
-        Setting("IMG_NAME", "Image file name", help="Empty = the Pi's name", advanced=True, check=matches(r"[A-Za-z0-9._-]+", "can only contain letters, numbers, dots, - and _")),
+        Setting("IMG_NAME", "Image file name", help="Empty = the Pi's name", advanced=True, check=matches(r"[A-Za-z0-9._-]{1,100}", "can only contain letters, numbers, dots, - and _, and at most 100 of them")),
         Setting("DEPLOY_COMPRESSION", "Compression", "choice", "xz", advanced=True, options=(
             ("xz", "xz", "Smallest file"), ("gz", "gz", "Faster"), ("zip", "zip", ""), ("none", "None", "Fastest, but a very large file"))),
         Setting("COMPRESSION_LEVEL", "Compression level", default="6", help="0 is fastest, 9 is smallest", advanced=True, check=matches("[0-9]", "must be a number from 0 to 9")),
@@ -373,6 +376,9 @@ def check(values: Values) -> dict[str, str]:
         also("HOTSPOT_NAME", "can't be used together with Pi-hole: both want to answer DNS questions")
     if values["SERIAL_PORT"] != "default" and values["FAN_PIN"].lstrip("0") in ("14", "15"):
         also("FAN_PIN", "can't be 14 or 15 together with the serial port, which uses those pins")
+    for name, pins in {"ENABLE_1WIRE": (4,), "ENABLE_I2C": (2, 3), "ENABLE_SPI": (7, 8, 9, 10, 11)}.items():
+        if values[name] == "1" and values["FAN_PIN"].lstrip("0") in map(str, pins):
+            also("FAN_PIN", f"can't be {values['FAN_PIN']} together with {SETTINGS[name].label}, which uses that pin")
     if values["DISABLE_WIFI"] == "1" and (values["WPA_ESSID"] or values["HOTSPOT_NAME"]):
         also("DISABLE_WIFI", "is on, but you also asked for a Wi-Fi network")
     if "APPS" not in problems and (message := problem_with_apps(values)):
@@ -449,7 +455,9 @@ def parse(text: str) -> Loaded:
 def load(path: Path, environment: dict[str, str] | None = None) -> Loaded:
     """Defaults, then config.env, then environment variables (for CI)."""
     try:
-        loaded = parse(path.read_text(encoding="utf-8") if path.exists() else "")
+        data = path.read_bytes() if path.exists() else b""
+        # PowerShell writes UTF-16
+        loaded = parse(data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"))
     except UnicodeDecodeError:
         loaded = parse("")
         loaded.errors.append("config.env has to be saved as UTF-8 text.")
@@ -502,14 +510,17 @@ def save(path: Path, values: Values) -> None:
 # ---- Suggestions ----
 
 # Keyboards where you can type a password without switching alphabet first
-LATIN = set("at be br ca ch cz de dk ee es fi fr gb hr hu ie is it lt lv nl no pl pt ro se si sk tr us".split())
+LATIN = set("at be br ch cz de dk ee es fi fr gb hr hu ie is it lt lv nl no pl pt ro se si sk tr us".split())
+
+# The largest part of a country with several time zones. The list on the computer starts with others
+MAIN_ZONE = {"AU": "Australia/Sydney", "BR": "America/Sao_Paulo", "CA": "America/Toronto", "RU": "Europe/Moscow", "UA": "Europe/Kyiv"}
 
 
 def region_defaults(country: str) -> Values:
     """Good starting points for a country"""
     languages = [name for name in (f"en_{country}.UTF-8", f"en_{country}") if name in locales()]
     return {
-        "TIMEZONE_DEFAULT": countries().get(country, "UTC"),
+        "TIMEZONE_DEFAULT": MAIN_ZONE.get(country) or countries().get(country, "UTC"),
         "LOCALE_DEFAULT": languages[0] if languages else "en_GB.UTF-8",
         "KEYBOARD_KEYMAP": country.lower() if country.lower() in LATIN else "us",
     }

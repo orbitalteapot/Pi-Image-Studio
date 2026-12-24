@@ -7,6 +7,6 @@
 # Use this for things that need a running Pi. Everything else is better in setup.sh,
 # because then it's done before you start the Pi. Remove the # to use the example:
 
-# Get your project and start it
+# Get your project. This needs git: write it in customize/packages.txt too
 # git clone https://github.com/you/project "/home/$FIRST_USER_NAME/project"
 # chown -R "$FIRST_USER_NAME:" "/home/$FIRST_USER_NAME/project"

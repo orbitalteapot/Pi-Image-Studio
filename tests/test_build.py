@@ -201,6 +201,12 @@ class StartPage(ProjectTest):
         self.assertIn("press Ctrl+Alt+F2, and log in", self.page(ENABLE_SSH="0", KIOSK_URL="https://x.org"))
         self.assertIn("Kodi starts on the TV", self.page(ENABLE_SSH="0", APPS="kodi"))
 
+    def test_a_desktop_opens_on_the_screen(self):
+        page = self.page(("vlc",), IMAGE_TYPE="desktop")
+        for text in ("When the desktop asks", "Or to log in from another computer", "in the menu of the desktop"):
+            self.assertIn(text, page)
+        self.assertIn("opens by itself", self.page(IMAGE_TYPE="desktop", AUTOLOGIN="1", ENABLE_SSH="0"))
+
     def test_has_no_secrets(self):
         page = self.page(FIRST_USER_PASS="secret-1", WPA_PASSWORD="secret-2", WPA_ESSID="Home", CONNECT_KEY="rpuak_secret-3")
         self.assertNotIn("secret-", page)

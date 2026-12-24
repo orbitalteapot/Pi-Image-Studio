@@ -225,6 +225,7 @@ function donePage() {
   const minutes = result.minutes ?? Math.round((ended - started) / 60);
   const keys = built.APPS.split(/[ ,]+/), container = apps.some((app) => app.container && keys.includes(app.key));
   const chosen = apps.filter((app) => keys.includes(app.key) || (app.key === "docker" && container));
+  const desktop = built.IMAGE_TYPE !== "lite" && !built.KIOSK_URL;
   let network = "Connect a network cable and turn it on.";
   if (built.WPA_ESSID) network = `Turn it on. It connects to your Wi-Fi “${built.WPA_ESSID}” by itself.`;
   if (built.HOTSPOT_NAME) network = `Turn it on, and connect your computer to its Wi-Fi network “${built.HOTSPOT_NAME}”.`;
@@ -241,7 +242,10 @@ function donePage() {
       h("li", {}, "Choose ", h("strong", {}, "Use custom"), " and pick the file. Skip the customisation step, because your settings are already in the image."),
       h("li", {}, "Write it to the SD card and put the card in the Pi. Everything on the card is erased."),
       h("li", {}, network, " The first start takes a few minutes.", built.KIOSK_URL ? " Then the screen shows your web page." : kodiStarts(built) && " Then Kodi opens on the screen."),
-      built.ENABLE_SSH === "1" ? h("li", {}, "To log in, open Terminal on another computer (PowerShell on Windows) and type ", copyable(`ssh ${user}@${host}`))
+      desktop && h("li", {}, "Connect a screen, a keyboard and a mouse. ", ...(built.AUTOLOGIN === "1" ? ["The desktop opens by itself."]
+        : ["When the desktop asks, log in as ", h("strong", {}, user), " with the password you chose."])),
+      built.ENABLE_SSH === "1" ? h("li", {}, `${desktop ? "Or to" : "To"} log in from another computer, open Terminal there (PowerShell on Windows) and type `, copyable(`ssh ${user}@${host}`))
+        : desktop ? null
         : kodiStarts(built) ? h("li", {}, "You can't log in on this Pi, because SSH is off. If you want to, turn SSH on and build again.")
         : h("li", {}, built.KIOSK_URL ? "To log in, connect a keyboard, press Ctrl+Alt+F2 and use " : "Connect a screen and a keyboard, and log in as ",
           h("strong", {}, user), " with the password you chose. SSH is off.")),

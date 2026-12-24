@@ -49,6 +49,8 @@ def setup(project: Path) -> bool:
     """Asks the questions. True if the person also wants to build."""
     loaded = settings.load(project / "config.env")
     new = not (project / "config.env").exists()
+    if any("UTF-8" in problem for problem in loaded.errors):  # Nothing could be read, so saving would empty it
+        raise BuildError("config.env has to be saved as UTF-8 text. Save it again with that encoding, or delete it to start over.")
     for problem in loaded.errors:
         print(f"{yellow('Note:')} {problem} This line will be removed.")
     values = terminal.wizard(loaded.values, project, new)

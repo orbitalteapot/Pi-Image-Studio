@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import ROOT, ProjectTest, values
 
-from piimage import settings, terminal
+from piimage import cli, settings, terminal
 
 
 def answering(answers: list[str], secrets: list[str]):
@@ -173,6 +173,13 @@ class Commands(ProjectTest):
             result = self.run_it(*arguments)
             self.assertEqual(result.returncode, 1)
             self.assertIn("docker compose run --rm pi", result.stderr)
+
+    def test_an_unreadable_file_is_left_alone(self):
+        path = self.project / "config.env"
+        path.write_bytes('WPA_ESSID="Blåbær"\n'.encode("cp1252"))
+        with self.assertRaisesRegex(cli.BuildError, "UTF-8"):
+            cli.setup(self.project)
+        self.assertIn(b"WPA_ESSID", path.read_bytes())
 
     def test_json_failure(self):
         result = self.run_it("build", "--json")

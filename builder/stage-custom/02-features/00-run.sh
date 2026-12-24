@@ -34,3 +34,13 @@ EOF
 elif [ "${SPLASH}" = text ]; then
 	remove_from_cmdline quiet splash plymouth.ignore-serial-consoles
 fi
+
+# Our animations are made upside down already (plymouth.py). The desktop's own picture isn't.
+PIX=/usr/share/plymouth/themes/pix/splash.png
+if [ "${SCREEN_ROTATION}" = 180 ] && [ "${HAS_SPLASH}" != 1 ] && [ -f "${ROOTFS_DIR}${PIX}" ]; then
+	# So that updates of the desktop don't turn it back
+	on_chroot <<- EOF
+		dpkg-divert --local --rename --divert "${PIX}.orig" --add "${PIX}"
+	EOF
+	python3 -c 'import sys; from PIL import Image; Image.open(sys.argv[1] + ".orig").rotate(180).save(sys.argv[1])' "${ROOTFS_DIR}${PIX}"
+fi
