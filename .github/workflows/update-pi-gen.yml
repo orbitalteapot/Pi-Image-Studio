@@ -1,5 +1,6 @@
-# Keeps up with Raspberry Pi. When there is a new pi-gen, this builds an image of each kind
-# with it, and opens a pull request if both work. A failed build is tried again next week.
+# Builds always use the newest pi-gen. This finds out if a new one works: it builds a 64-bit and
+# a 32-bit image with it, and opens a pull request that makes it the tested version if both
+# succeed. A failed build is tried again next week.
 name: Newest pi-gen
 
 on:
@@ -55,7 +56,7 @@ jobs:
       - name: Run the tests
         run: docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests
       - name: Build an image
-        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ matrix.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
+        run: docker compose run --rm -e VERBOSE=1 -e PIGEN_VERSION=tested -e ARCH=${{ matrix.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
       - run: ls -lh output
 
   propose:
@@ -75,7 +76,7 @@ jobs:
         run: |
           old() { sed -n "s/^ARG $1=//p" Dockerfile; }
           changes=https://github.com/RPi-Distro/pi-gen/compare
-          body="Raspberry Pi has a new version of pi-gen. A 64-bit and a 32-bit image were built with it, and both worked. They were not started on a Pi.
+          body="Raspberry Pi has a new version of pi-gen. This makes it the tested version. A 64-bit and a 32-bit image were built with it, and both worked. They were not started on a Pi.
 
           - 64-bit: $changes/$(old PIGEN_ARM64)...$ARM64
           - 32-bit: $changes/$(old PIGEN_ARMHF)...$ARMHF"

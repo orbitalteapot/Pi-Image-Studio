@@ -29,7 +29,9 @@ from .settings import SETTINGS, Values, keyboards
 from .start_page import write_start_page
 
 WORK = Path("/work")
-PIGEN = Path("/pi-gen")
+PIGEN = Path("/pi-gen")  # The versions this project was tested with
+PIGEN_URL = "https://github.com/RPi-Distro/pi-gen"
+PIGEN_BRANCHES = {"arm64": "arm64", "armhf": "master"}
 PREPARED = Path("/run/pi-image")
 BINFMT = Path("/proc/sys/fs/binfmt_misc")
 WEEK = 7 * 24 * 3600
@@ -169,10 +171,46 @@ class Base:
         self.file.write_text(json.dumps(self.saved))
 
 
-def pigen_environment(values: Values, project: Path, image_name: str, commit: str) -> dict[str, str]:
+def git(*command: str | Path, seconds: int) -> str:
+    environment = os.environ | {"GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(["git", *command], env=environment, check=True, capture_output=True, text=True, timeout=seconds).stdout
+
+
+def newest_pigen(arch: str) -> tuple[Path, str]:
+    """Raspberry Pi's newest pi-gen and its commit. Only downloaded when there is a new one."""
+    found = git("ls-remote", "--exit-code", PIGEN_URL, f"refs/heads/{PIGEN_BRANCHES[arch]}", seconds=30)
+    commit = found.split()[0]
+    folder = WORK / "pi-gen" / arch
+    marker = folder / ".complete"
+    if not marker.exists() or marker.read_text() != commit:
+        shutil.rmtree(folder, ignore_errors=True)
+        git("clone", "--quiet", "--depth", "1", "--branch", PIGEN_BRANCHES[arch], PIGEN_URL, folder, seconds=300)
+        commit = git("-C", folder, "rev-parse", "HEAD", seconds=30).strip()
+        marker.write_text(commit)
+    return folder, commit
+
+
+def choose_pigen(values: Values, emit: Emit) -> tuple[Path, str]:
+    arch = values["ARCH"]
+    tested = PIGEN / arch, os.environ.get(f"PIGEN_{arch.upper()}", "unknown")
+    if values["PIGEN_VERSION"] == "tested":
+        return tested
+    try:
+        return newest_pigen(arch)
+    except (OSError, subprocess.SubprocessError):
+        folder = WORK / "pi-gen" / arch
+        if (folder / ".complete").exists():
+            last, which = (folder, (folder / ".complete").read_text()), "from your last build"
+        else:
+            last, which = tested, "that came with this project"
+        emit({"type": "note", "text": f"Couldn't ask GitHub for the newest pi-gen, so this image uses the version {which}."})
+        return last
+
+
+def pigen_environment(values: Values, project: Path, image_name: str, pigen: Path, commit: str) -> dict[str, str]:
     """pi-gen is set up with environment variables. The real password, hostname and Wi-Fi
     are added in our own stage, so changing those doesn't rebuild everything."""
-    pigen, stages = PIGEN / values["ARCH"], STAGES[values["IMAGE_TYPE"]]
+    stages = STAGES[values["IMAGE_TYPE"]]
     # Settings given as environment variables may be secret, so pi-gen doesn't get those
     inherited = {name: value for name, value in os.environ.items() if name not in SETTINGS}
     passed_on = ("FIRST_USER_NAME", "WPA_COUNTRY", "ENABLE_SSH", "PUBKEY_SSH_FIRST_USER", "PUBKEY_ONLY_SSH", "PASSWORDLESS_SUDO", "ENABLE_CLOUD_INIT",
@@ -370,7 +408,7 @@ def build(values: Values, project: Path, emit: Emit) -> Path:
 
 def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
     arch, kind = values["ARCH"], values["IMAGE_TYPE"]
-    commit = os.environ.get(f"PIGEN_{arch.upper()}", "unknown")
+    pigen, commit = choose_pigen(values, emit)
     base = Base(base_key(values, commit))
 
     steps = Steps(values, base.finished, emit)
@@ -382,14 +420,17 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
             emit({"type": "note", "text": f"Docker has {free} GB of free disk space. This image may need about {GIGABYTES[kind]} GB."})
     shutil.rmtree(WORK / "deploy", ignore_errors=True)
     prepare(values, project, PREPARED)
-    choose_stages(PIGEN / arch, STAGES[kind], base.finished)
+    choose_stages(pigen, STAGES[kind], base.finished)
 
-    environment = pigen_environment(values, project, f"{values['IMG_NAME'] or values['TARGET_HOSTNAME']}-{kind}-{arch}", commit)
+    environment = pigen_environment(values, project, f"{values['IMG_NAME'] or values['TARGET_HOSTNAME']}-{kind}-{arch}", pigen, commit)
     last: deque[str] = deque(maxlen=200)
     doing = ""
     try:
         with open(log, "wb", buffering=0) as file:
-            with closing(run_pigen(PIGEN / arch, environment)) as output:
+            version = f"pi-gen {commit}"
+            file.write(f"{version}\n".encode())
+            emit({"type": "log", "line": version})
+            with closing(run_pigen(pigen, environment)) as output:
                 for raw in output:
                     file.write(raw)
                     line = clean_line(raw)

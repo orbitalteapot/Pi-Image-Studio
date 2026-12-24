@@ -12,9 +12,9 @@ RUN apt-get update \
         fonts-noto-color-emoji locales openssl python3 python3-pil tzdata xkb-data \
     && rm -rf /var/lib/apt/lists/*
 
-# pi-gen is pinned so that a build that works today still works tomorrow. The packages inside
-# your image are always the latest ones. .github/workflows/update-pi-gen.yml looks for a newer
-# pi-gen every week and tries it (branch "arm64" for 64-bit, "master" for 32-bit).
+# Every build gets the newest pi-gen from GitHub (see builder/piimage/build.py). These are the
+# versions this project was tested with, for PIGEN_VERSION="tested" and for when GitHub can't be
+# reached. .github/workflows/update-pi-gen.yml keeps them up to date.
 ARG PIGEN_ARM64=ac7da68984dee90bee0e581a3dd2af067ec824bd
 ARG PIGEN_ARMHF=ef670ac8d460d683c25cebdfededcdf782d7ae92
 ADD https://github.com/RPi-Distro/pi-gen.git#${PIGEN_ARM64} /pi-gen/arm64

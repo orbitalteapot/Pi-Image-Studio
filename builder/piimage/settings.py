@@ -313,6 +313,9 @@ GROUPS: tuple[Group, ...] = (
         Setting("DEPLOY_COMPRESSION", "Compression", "choice", "xz", advanced=True, options=(
             ("xz", "xz", "Smallest file"), ("gz", "gz", "Faster"), ("zip", "zip", ""), ("none", "None", "Fastest, but a very large file"))),
         Setting("COMPRESSION_LEVEL", "Compression level", default="6", help="0 is fastest, 9 is smallest", advanced=True, check=matches("[0-9]", "must be a number from 0 to 9")),
+        Setting("PIGEN_VERSION", "Raspberry Pi's build tool", "choice", "newest", advanced=True, options=(
+            ("newest", "Newest", "The latest pi-gen from Raspberry Pi, every time you build"),
+            ("tested", "Tested", "The version this project was tested with. Try it if a build suddenly stops working"))),
         switch("ENABLE_CLOUD_INIT", "Include cloud-init", advanced=True, base=True),
         Setting("APT_PROXY", "Download cache", placeholder="http://192.168.1.10:3142", help="Address of apt-cacher-ng or similar", advanced=True, base=True,
                 check=matches(r"http://[A-Za-z0-9.:_-]+/?", "must look like http://192.168.1.10:3142")),

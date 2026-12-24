@@ -48,7 +48,7 @@ jobs:
           docker compose up --detach
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080 | grep "Pi Image Studio"
 
-  # Builds a real image. Start it from the Actions tab before updating pi-gen.
+  # Builds a real image with the newest pi-gen. Start it from the Actions tab.
   image:
     if: github.event_name == 'workflow_dispatch' && inputs.full_build
     needs: test

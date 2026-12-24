@@ -1,6 +1,8 @@
 import json
 import os
+import shutil
 import signal
+import subprocess
 import threading
 import time
 import unittest
@@ -47,6 +49,7 @@ class Building(ProjectTest):
         self.work.mkdir()
         for number in range(6):
             (self.pigen / f"arm64/stage{number}").mkdir(parents=True)
+            (self.pigen / f"arm64/stage{number}/prerun.sh").touch()
         self.pigen_does(":")
         for name, value in (("WORK", self.work), ("PIGEN", self.pigen), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
                             ("prepare", lambda values, project, out: out.mkdir())):
@@ -61,7 +64,7 @@ class Building(ProjectTest):
 
     def build(self, **changed: str):
         self.events.clear()
-        return build.build(values(SPLASH="default", **changed), self.project, self.events.append)
+        return build.build(values(**{"SPLASH": "default", "PIGEN_VERSION": "tested"} | changed), self.project, self.events.append)
 
     def of(self, kind: str) -> list[dict]:
         return [event for event in self.events if event["type"] == kind]
@@ -130,6 +133,47 @@ class Building(ProjectTest):
             build.choose_stages(folder, 3, finished)
             self.assertEqual([path.parent.name for path in folder.glob("*/00-apt-update")], place)
             self.assertEqual(len(list(folder.glob("*/SKIP"))), finished)
+
+    def test_newest_pigen(self):
+        upstream = self.temporary / "upstream"
+
+        def git(*command: str) -> str:
+            who = ("-c", "user.name=test", "-c", "user.email=test@example.com")
+            return subprocess.run(["git", "-C", upstream, *who, *command], check=True, capture_output=True, text=True).stdout.strip()
+
+        def publish(says: str) -> str:
+            self.pigen_does(f"echo {says}")
+            shutil.copytree(self.pigen / "arm64", upstream, dirs_exist_ok=True)
+            git("add", "--all")
+            git("commit", "--message", says)
+            return git("rev-parse", "HEAD")
+
+        upstream.mkdir()
+        git("init", "--initial-branch", "arm64")
+        commit = publish("one")
+        with mock.patch.object(build, "PIGEN_URL", str(upstream)):
+            for says, reused in (("one", False), ("one", True), ("two", False)):
+                if says == "two":
+                    commit = publish("two")
+                self.pigen_does("echo tested")
+                self.build(PIGEN_VERSION="newest")
+                lines = [event["line"] for event in self.of("log")]
+                self.assertEqual(lines[0], f"pi-gen {commit}")
+                self.assertIn(says, lines)
+                self.assertEqual(self.of("plan")[0]["reused"], reused)
+                self.assertEqual(self.of("note"), [])
+            # A download that was stopped halfway
+            (self.work / "pi-gen/arm64/.complete").unlink()
+            (self.work / "pi-gen/arm64/build.sh").unlink()
+            self.build(PIGEN_VERSION="newest")
+            self.assertIn("two", [event["line"] for event in self.of("log")])
+        # Without internet
+        with mock.patch.object(build, "PIGEN_URL", str(self.temporary / "nowhere")):
+            for says, which in (("two", "from your last build"), ("tested", "that came with this project")):
+                self.build(PIGEN_VERSION="newest")
+                self.assertIn(says, [event["line"] for event in self.of("log")])
+                self.assertIn(which, self.of("note")[0]["text"])
+                shutil.rmtree(self.work / "pi-gen", ignore_errors=True)
 
     def test_failure(self):
         for extra, message in (
