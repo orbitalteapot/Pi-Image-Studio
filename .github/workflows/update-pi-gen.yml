@@ -1,0 +1,94 @@
+# Keeps up with Raspberry Pi. When there is a new pi-gen, this builds an image of each kind
+# with it, and opens a pull request if both work. A failed build is tried again next week.
+name: Newest pi-gen
+
+on:
+  schedule:
+    - cron: 23 4 * * 1 # Monday morning
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: update-pi-gen
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      arm64: ${{ steps.look.outputs.arm64 }}
+      armhf: ${{ steps.look.outputs.armhf }}
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        run: |
+          newest() { git ls-remote --exit-code https://github.com/RPi-Distro/pi-gen "refs/heads/$1" | cut -f1 | grep -xE '[0-9a-f]{40}'; }
+          arm64=$(newest arm64)
+          armhf=$(newest master)
+          new=true
+          if grep -q "PIGEN_ARM64=$arm64" Dockerfile && grep -q "PIGEN_ARMHF=$armhf" Dockerfile; then
+            new=false
+            echo "Already the newest pi-gen." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif git ls-remote --exit-code origin "refs/heads/pi-gen-${arm64::7}-${armhf::7}"; then
+            new=false
+            echo "The update is waiting in the branch pi-gen-${arm64::7}-${armhf::7}." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '%s\n' "arm64=$arm64" "armhf=$armhf" "new=$new" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: look
+    if: needs.look.outputs.new == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, armhf]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ARM64: ${{ needs.look.outputs.arm64 }}
+      ARMHF: ${{ needs.look.outputs.armhf }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the new pi-gen
+        run: sed -i "s/^ARG PIGEN_ARM64=.*/ARG PIGEN_ARM64=$ARM64/; s/^ARG PIGEN_ARMHF=.*/ARG PIGEN_ARMHF=$ARMHF/" Dockerfile
+      - name: Run the tests
+        run: docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests
+      - name: Build an image
+        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ matrix.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
+      - run: ls -lh output
+
+  propose:
+    needs: [look, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      ARM64: ${{ needs.look.outputs.arm64 }}
+      ARMHF: ${{ needs.look.outputs.armhf }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open a pull request
+        run: |
+          old() { sed -n "s/^ARG $1=//p" Dockerfile; }
+          changes=https://github.com/RPi-Distro/pi-gen/compare
+          body="Raspberry Pi has a new version of pi-gen. A 64-bit and a 32-bit image were built with it, and both worked. They were not started on a Pi.
+
+          - 64-bit: $changes/$(old PIGEN_ARM64)...$ARM64
+          - 32-bit: $changes/$(old PIGEN_ARMHF)...$ARMHF"
+          title="Update to the newest pi-gen"
+          branch="pi-gen-${ARM64::7}-${ARMHF::7}"
+          git switch --create "$branch"
+          sed -i "s/^ARG PIGEN_ARM64=.*/ARG PIGEN_ARM64=$ARM64/; s/^ARG PIGEN_ARMHF=.*/ARG PIGEN_ARMHF=$ARMHF/" Dockerfile
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --all --message "$title"
+          git push origin "$branch"
+          # GitHub only lets a workflow open pull requests if that is on in the repository's settings
+          gh pr create --head "$branch" --title "$title" --body "$body" ||
+            gh issue create --title "$title" --body "$body
+
+          Open the pull request here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1"

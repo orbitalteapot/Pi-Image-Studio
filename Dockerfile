@@ -13,8 +13,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # pi-gen is pinned so that a build that works today still works tomorrow. The packages inside
-# your image are always the latest ones. To update, copy the newest commit of each branch from
-# https://github.com/RPi-Distro/pi-gen (branch "arm64" for 64-bit, "master" for 32-bit).
+# your image are always the latest ones. .github/workflows/update-pi-gen.yml looks for a newer
+# pi-gen every week and tries it (branch "arm64" for 64-bit, "master" for 32-bit).
 ARG PIGEN_ARM64=ac7da68984dee90bee0e581a3dd2af067ec824bd
 ARG PIGEN_ARMHF=ef670ac8d460d683c25cebdfededcdf782d7ae92
 ADD https://github.com/RPi-Distro/pi-gen.git#${PIGEN_ARM64} /pi-gen/arm64

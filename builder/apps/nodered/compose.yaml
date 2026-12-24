@@ -1,6 +1,6 @@
 services:
   nodered:
-    image: nodered/node-red:latest-22 # The newest version. "latest" doesn't work on 32-bit
+    image: nodered/node-red:${VERSION:-latest}
     container_name: nodered
     restart: unless-stopped
     ports:

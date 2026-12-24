@@ -105,6 +105,6 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 | [builder/piimage/themes.py](builder/piimage/themes.py) | The boot animations |
 | [builder/studio](builder/studio) | The web page |
 
-The pi-gen version is pinned in the [Dockerfile](Dockerfile). To run the tests: `docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests`
+The pi-gen version is pinned in the [Dockerfile](Dockerfile). Every week, a [check on GitHub](.github/workflows/update-pi-gen.yml) looks for a newer one, builds images with it, and opens a pull request if they work. To run the tests: `docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests`
 
 This is a community project. It isn't made or endorsed by Raspberry Pi Ltd.

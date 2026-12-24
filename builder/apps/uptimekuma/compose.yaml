@@ -1,6 +1,6 @@
 services:
   uptimekuma:
-    image: louislam/uptime-kuma:2
+    image: louislam/uptime-kuma:2 # "latest" is still version 1
     container_name: uptimekuma
     restart: unless-stopped
     ports:
