@@ -335,11 +335,16 @@ def is_used(setting: Setting, values: Values) -> bool:
     return setting.needs is None or values.get(setting.needs[0], "") in setting.needs[1]
 
 
+def breaks_the_file(value: str) -> str | None:
+    # Also the unusual line breaks, as parse() would split there
+    return "can't contain line breaks" if "\0" in value or len(f"{value}.".splitlines()) > 1 else None
+
+
 def problem_with(name: str, value: str) -> str | None:
     """What is wrong with one value, or None."""
     setting = SETTINGS[name]
-    if "\0" in value or len(f"{value}.".splitlines()) > 1:  # Also the unusual ones, as parse() would split there
-        return "can't contain line breaks"
+    if problem := breaks_the_file(value):
+        return problem
     if not value and name not in REQUIRED:
         return None
     if setting.kind == "choice" and value not in (allowed := [option[0] for option in setting.options]):

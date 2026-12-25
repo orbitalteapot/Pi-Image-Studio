@@ -89,12 +89,12 @@ class Stopped(BaseException):
 
 
 @contextmanager
-def only_one() -> Iterator[None]:
+def only_one(refusal: str = "Another build is already running. Wait for it to finish, or stop it.") -> Iterator[None]:
     with open(WORK / "lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise BuildError("Another build is already running. Wait for it to finish, or stop it.") from None
+            raise BuildError(refusal) from None
         yield
 
 

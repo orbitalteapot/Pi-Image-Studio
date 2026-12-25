@@ -19,6 +19,7 @@ except ImportError:
 from .apps import APPS, PRESETS, with_docker
 from .prepare import make_splash, own_apps, package_list
 from .settings import SETTINGS, Values, country_names, keyboards, locales, problem_with, region_defaults, split_list, time_zones
+from .setups import all_names, in_use
 from .splash import SplashError
 
 RUN = "docker compose run --rm pi"
@@ -274,6 +275,8 @@ def show_problems(problems: list[str]) -> None:
 def show_summary(values: Values, project: Path) -> None:
     from .studio import summary
     lines = [(line["label"], line["value"]) for line in summary(values)]
+    if len(all_names(project)) > 1:
+        lines.insert(0, ("Setup", in_use(project)))
     if packages := package_list(project / "customize/packages.txt"):
         lines.append(("Your packages", " ".join(packages)))
     if own := own_apps(project):

@@ -8,7 +8,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import settings, terminal
+from . import settings, setups, terminal
 from .build import BuildError, Stopped, give_to_user
 from .build import build as run_build
 from .prepare import ProjectError, check_project, make_splash
@@ -22,6 +22,8 @@ Usage: {RUN} [command]
   setup    Answer the questions again
   check    Check your settings without building
   preview  Save the boot animation as output/boot-preview.webp
+  setups   List your saved setups, if you have several Pis
+  use      Switch to another setup, or start a new one: use workshop
   help     Show this text
 
 Add "-e VERBOSE=1" before "pi" to see everything the build prints.
@@ -135,6 +137,37 @@ def preview(project: Path) -> None:
     print(f"{green('Saved as output/boot-preview.webp.')} Open it in your browser to see it move.")
 
 
+def show_setups(project: Path) -> None:
+    current = setups.in_use(project)
+    for name in setups.all_names(project):
+        print(f"  {green('●')} {name}  (in use)" if name == current else f"    {name}")
+    print(f"\nSwitch to another one, or start a new one: {RUN} use <name>")
+
+
+def use(project: Path, name: str) -> None:
+    if not name:
+        show_setups(project)
+        raise SystemExit(1)
+    current, names = setups.in_use(project), setups.all_names(project)
+    found = setups.find(name, names)
+    if found == current:
+        print(f"You're already using “{current}”.")
+        return
+    if not found:
+        if problem := setups.problem_with(name):
+            raise setups.SetupError(problem)
+        print(f"There is no setup called “{name}” yet. You have: {', '.join(names)}.")
+        if not sys.stdin.isatty():
+            raise setups.SetupError("Making a new setup asks a question, so it needs a terminal.")
+        if not terminal.yes_no(f"Create it as a copy of “{current}”?", True):
+            return
+    with setups.alone(project):
+        setups.switch(project, found or name, new=not found)
+    print(green(f"You're now using “{found or name}”.") + f" “{current}” is saved.")
+    if not found and (project / "config.env").exists():
+        print("Give this Pi its own name too, so your Pis don't get mixed up: change TARGET_HOSTNAME in config.env, or use Studio.")
+
+
 def main() -> None:
     arguments = [argument for argument in sys.argv[1:] if argument != "--json"]
     as_json = len(arguments) < len(sys.argv) - 1
@@ -153,7 +186,7 @@ def main() -> None:
     if command in ("help", "-h", "--help"):
         print(HELP, end="")
         return
-    if command not in ("build", "setup", "check", "preview", "studio"):
+    if command not in ("build", "setup", "check", "preview", "setups", "use", "studio"):
         print(HELP, end="", file=sys.stderr)
         raise SystemExit(1)
 
@@ -164,6 +197,7 @@ def main() -> None:
     try:
         if not project.is_dir():
             raise BuildError(f"The project folder is missing. Start the build with: {RUN}")
+        setups.recover(project)
         if command == "studio":
             from . import studio
             studio.serve(project)
@@ -171,13 +205,15 @@ def main() -> None:
             if not sys.stdin.isatty():
                 raise BuildError(f'"setup" asks questions, so it needs a terminal. Run: {RUN} setup')
             ask_and_build(project)
+        elif command == "use":
+            use(project, setups.tidy(" ".join(arguments[1:])))
         elif command == "build" and as_json:
             build_for_studio(project)
         else:
-            {"build": build, "check": check, "preview": preview}[command](project)
+            {"build": build, "check": check, "preview": preview, "setups": show_setups}[command](project)
     except BuildError as error:
         status = fail(str(error), error.log)
-    except (ProjectError, SplashError) as error:
+    except (ProjectError, SplashError, setups.SetupError) as error:
         status = fail(str(error))
     except (Stopped, EOFError):
         fail("Stopped.")

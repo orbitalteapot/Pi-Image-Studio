@@ -33,6 +33,8 @@ const ICONS = {
   close: "M4 4l8 8M12 4l-8 8",
   add: "M8 3v10M3 8h10",
   copy: "M6 5.5h7v8H6zM10 5.5v-3H3v8h3",
+  edit: "M3 13l.6-2.8L10.8 3l2.2 2.2-7.2 7.2zM9.3 4.5l2.2 2.2",
+  bin: "M3 4.5h10M6.2 4.5V3h3.6v1.5M4.3 4.5l.6 8.5h6.2l.6-8.5M6.8 7v3.8M9.2 7v3.8",
 };
 
 export function icon(name) {
@@ -51,7 +53,7 @@ export async function api(path, body, { method, signal } = {}) {
   try {
     response = await fetch(path, {
       method: method ?? (body === undefined ? "GET" : "POST"),
-      headers: { "X-Pi-Image": "1" },
+      headers: { "X-Pi-Image": "1", ...(api.setup && { "X-Pi-Setup": encodeURIComponent(api.setup) }) },
       body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       signal,
     });

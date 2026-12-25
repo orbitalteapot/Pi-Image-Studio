@@ -1,5 +1,6 @@
 # Contains your passwords
 config.env
+setups/
 
 # Finished images and build logs
 output/
