@@ -1,0 +1,101 @@
+# Tests the desktop app and makes its installers, which you find at the bottom of the page of a run.
+# Nothing is published. Without the secrets below, the apps aren't signed.
+name: Desktop app
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [desktop/**, .github/workflows/desktop.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: desktop
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npx install-electron
+      # Ubuntu only lets programs it knows use the sandbox of Electron
+      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run --auto-servernum npm test
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+
+      - run: npm run build
+        env:
+          CSC_FOR_PULL_REQUEST: true # An app for a Mac doesn't even start without a signature
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE || '' }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+
+      # Installs the app like a visitor would, and looks at its first screen
+      - name: Start the app on Linux
+        if: runner.os == 'Linux'
+        run: |
+          export APPIMAGE_EXTRACT_AND_RUN=1 # Works without FUSE
+          xvfb-run --auto-servernum node test/smoke.js "$PWD/dist/Pi-Image-Studio-Linux-x86_64.AppImage"
+          sudo apt-get update --quiet && sudo apt-get install --yes --quiet ./dist/Pi-Image-Studio-Linux-amd64.deb
+          xvfb-run --auto-servernum node test/smoke.js /usr/bin/pi-image-studio
+
+      - name: Start the app on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process -Wait dist\Pi-Image-Studio-Windows.exe /S
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Pi Image Studio.exe" | Select-Object -First 1
+          node test/smoke.js $app.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Start the app on macOS
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/studio dist/Pi-Image-Studio-Mac.dmg
+          cp -R "/tmp/studio/Pi Image Studio.app" /Applications/
+          codesign --verify --deep --strict "/Applications/Pi Image Studio.app"
+          node test/smoke.js "/Applications/Pi Image Studio.app/Contents/MacOS/Pi Image Studio"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Pi Image Studio for ${{ runner.os }}
+          path: |
+            desktop/dist/Pi-Image-Studio-*.exe
+            desktop/dist/Pi-Image-Studio-*.dmg
+            desktop/dist/Pi-Image-Studio-*.AppImage
+            desktop/dist/Pi-Image-Studio-*.deb
+          compression-level: 0
+          if-no-files-found: error

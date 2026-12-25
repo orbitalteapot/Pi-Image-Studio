@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Pi Image Studio</title>
+<link rel="stylesheet" href="studio/style.css">
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+
+<main id="start">
+  <img src="studio/favicon.svg" alt="" width="68" height="68">
+  <div aria-live="polite">
+    <h1 id="title"></h1>
+    <p class="lead" id="text"></p>
+  </div>
+  <div class="waiting pins" id="busy" aria-hidden="true" hidden></div>
+
+  <div id="progress" hidden>
+    <div class="meter"><p class="percent" id="percent" aria-hidden="true"></p></div>
+    <div class="pins" id="pins" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"></div>
+    <ol class="steps" id="parts"></ol>
+  </div>
+
+  <div class="buttons" id="buttons" hidden>
+    <button type="button" class="primary" id="button"></button>
+    <button type="button" class="secondary" id="second"></button>
+  </div>
+  <ol class="todo" id="steps" hidden></ol>
+  <p class="lead" id="note" hidden></p>
+  <details class="log" id="details" hidden><summary>Details</summary><pre id="log" tabindex="0" aria-label="Details"></pre></details>
+
+  <footer id="where">
+    <span>Your files are in <strong id="folder"></strong></span>
+    <button type="button" class="quiet" id="change">Use another folder</button>
+  </footer>
+</main>
+
+<section id="done" role="status" hidden>
+  <span class="tick" aria-hidden="true"></span>
+  <p><strong>Your image is ready.</strong> <span id="image"></span></p>
+  <button type="button" class="secondary" id="show">Show in folder</button>
+  <button type="button" class="primary" id="imager"></button>
+  <button type="button" class="quiet" id="close" aria-label="Hide this bar"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+</section>
+
+</body>
+</html>

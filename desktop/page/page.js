@@ -1,0 +1,72 @@
+// Shows what the app says: a start screen, or the bar above Studio. All decisions are made in src/main.js.
+
+const $ = (id) => document.getElementById(id);
+const actions = {}; // What the two buttons do now
+let shown = "";
+
+for (const [id, count] of [["pins", 40], ["busy", 10]]) {
+  $(id).append(...Array.from({ length: count }, (_, i) => {
+    const pin = document.createElement("i");
+    if (id === "busy") pin.style.animationDelay = `${i * 0.2 - 2}s`;
+    return pin;
+  }));
+}
+
+for (const id of ["button", "second"]) $(id).addEventListener("click", () => app.act(actions[id]));
+for (const [id, action] of [["change", "choose-folder"], ["show", "show-image"], ["imager", "open-imager"], ["close", "hide-bar"]]) $(id).addEventListener("click", () => app.act(action));
+
+function put(id, text) {
+  $(id).textContent = text ?? "";
+  $(id).hidden = !text;
+}
+
+function showScreen({ name, title, text, button, second, steps, note, busy, progress, log, open, folder }) {
+  put("title", title);
+  put("text", text);
+  put("note", note);
+  put("button", button?.label);
+  put("second", second?.label);
+  [actions.button, actions.second] = [button?.action, second?.action];
+  $("buttons").hidden = !button && !second;
+  $("busy").hidden = !busy;
+  $("steps").hidden = !steps;
+  $("steps").replaceChildren(...(steps ?? []).map((step) => Object.assign(document.createElement("li"), { textContent: step })));
+  $("details").hidden = !log;
+  if (name !== shown) $("details").open = Boolean(open);
+  $("folder").textContent = folder;
+  $("progress").hidden = !progress;
+  if (progress) showProgress(progress);
+  // Someone who uses the keyboard can press Enter right away
+  if (name !== shown && button) $("button").focus({ focusVisible: false });
+  shown = name;
+}
+
+function showProgress({ done, steps }) {
+  const percent = Math.floor(done * 100), pins = [...$("pins").children], lit = Math.floor(done * pins.length);
+  $("percent").replaceChildren(String(percent), Object.assign(document.createElement("small"), { textContent: "%" }));
+  $("pins").setAttribute("aria-valuenow", percent);
+  pins.forEach((pin, i) => { pin.className = i < lit ? "lit" : i === lit ? "next" : ""; });
+  $("parts").replaceChildren(...steps.map(({ label, state }) => Object.assign(document.createElement("li"), { textContent: label, className: state })));
+}
+
+app.onShow(({ screen, bar }) => {
+  $("start").hidden = !screen;
+  $("done").hidden = !bar;
+  if (screen) showScreen(screen);
+  if (bar) {
+    $("image").textContent = bar.image;
+    $("imager").textContent = bar.imager ? "Open Raspberry Pi Imager" : "Get Raspberry Pi Imager";
+  }
+});
+
+app.onLog((lines) => {
+  const log = $("log"), atEnd = log.scrollTop + log.clientHeight > log.scrollHeight - 30;
+  if (!lines) return log.replaceChildren();
+  log.append(`${lines.join("\n")}\n`);
+  while (log.childNodes.length > 300) log.firstChild.remove();
+  if (atEnd) log.scrollTop = log.scrollHeight;
+});
+$("details").addEventListener("toggle", () => { $("log").scrollTop = $("log").scrollHeight; });
+
+new ResizeObserver(() => app.height($("done").offsetHeight)).observe($("done"));
+app.act("ready");

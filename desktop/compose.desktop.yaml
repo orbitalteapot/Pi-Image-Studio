@@ -1,0 +1,11 @@
+# What the desktop app changes about the project's own compose.yaml: the program files are inside
+# the app, the project folder is somewhere else, and another port is used if 8080 is taken.
+services:
+  studio:
+    build:
+      context: ${PI_STUDIO_FILES}
+      labels:
+        studio.files: ${PI_STUDIO_VERSION} # Tells the app if the container has to be made again
+    pull_policy: never # The app does this itself, to show how far it is
+    ports: !override
+      - 127.0.0.1:${PI_STUDIO_PORT}:8080
