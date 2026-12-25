@@ -78,6 +78,7 @@ jobs:
   # Downloads every Docker app, starts it and logs in, on the same kind of processor as a Pi has
   apps:
     if: github.event_name == 'workflow_dispatch' && inputs.apps
+    needs: test
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -92,27 +93,6 @@ jobs:
           sudo systemctl mask --now systemd-resolved
           sudo ln -sf /run/resolv.conf /etc/resolv.conf
 
-      - name: Look inside the database
-        run: |
-          docker version; docker info | tail -40
-          (sudo python3 tests/start/apps.py nextcloud > /tmp/log 2>&1 &)
-          sleep 75
-          cat /tmp/log
-          docker ps -a
-          id=nextcloud-database
-          docker exec $id id
-          docker exec $id ls -la /var/lib/mysql/ || true
-          sudo ls -la /opt/compose/nextcloud/data /opt/compose/nextcloud/data/database || true
-          docker exec $id sed 's/password=.*/password=x/' /var/lib/mysql/.my-healthcheck.cnf || true
-          docker exec $id stat /var/lib/mysql/.my-healthcheck.cnf || true
-          docker exec $id bash -x /usr/local/bin/healthcheck.sh --connect --innodb_initialized 2>&1 | sed 's/password=[^ ]*/password=x/' | tail -60 || true
-          docker exec $id mariadb --defaults-extra-file=/var/lib/mysql/.my-healthcheck.cnf --print-defaults | sed 's/password=[^ ]*/password=x/' || true
-          docker exec $id sha256sum /usr/local/bin/healthcheck.sh /usr/local/bin/docker-entrypoint.sh /usr/bin/mariadb
-          docker exec $id env | grep -v PASSWORD
-          docker inspect $id --format '{{.AppArmorProfile}} {{json .State.Health}} {{json .Config.Healthcheck}} {{json .Mounts}} {{.Image}}'
-          sudo dmesg | grep -i apparmor | tail -5 || true
-
-      - if: false
-        run: sudo xargs python3 tests/start/apps.py <<< "${APPS#all}"
+      - run: sudo xargs python3 tests/start/apps.py <<< "${APPS#all}"
         env:
           APPS: ${{ inputs.apps }}
