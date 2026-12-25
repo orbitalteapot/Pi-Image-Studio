@@ -17,7 +17,7 @@ concurrency: ready-made
 jobs:
   # One job, so the images share the base system in Docker's volume
   images:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm # About three times faster than emulating a Pi
     timeout-minutes: 330
     permissions:
       contents: write
@@ -31,6 +31,8 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm mtools device-tree-compiler sshpass python3-pil
 
       - name: Create the draft
         id: draft
@@ -57,10 +59,13 @@ jobs:
             image="output/$(jq -er .image_filename "$about")"
             echo "$(jq -er .image_download_sha256 "$about")  $image" | sha256sum --check
 
-            # START TEST: if tests/start can start an image, call it here with "$image", before the upload
+            # Starts it in an emulator, with this password filled in like a user does
+            echo "::group::Start $key"
+            env "${settings[@]#-e}" FIRST_USER_PASS=not-a-secret tests/start/start.sh "$image"
+            echo "::endgroup::"
 
             gh release upload "$TAG" "$image"
-            sudo rm -f output/*.img.xz # The next image needs the room
+            sudo rm -rf output/*.img.xz output/start-test # The next image needs the room
             df -h /
           done
 

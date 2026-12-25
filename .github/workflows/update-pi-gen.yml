@@ -1,6 +1,6 @@
 # Builds always use the newest pi-gen. This finds out if a new one works: it builds a 64-bit and
-# a 32-bit image with it, and opens a pull request that makes it the tested version if both
-# succeed. A failed build is tried again next week.
+# a 32-bit image with it, starts them in an emulator, and opens a pull request that makes it the
+# tested version if both work. If something fails, it is tried again next week.
 name: Newest pi-gen
 
 on:
@@ -44,9 +44,11 @@ jobs:
       fail-fast: false
       matrix:
         arch: [arm64, armhf]
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }} # Much faster for 64-bit images
+    timeout-minutes: 150
     env:
+      FIRST_USER_NAME: ci
+      FIRST_USER_PASS: not-a-secret
       ARM64: ${{ needs.look.outputs.arm64 }}
       ARMHF: ${{ needs.look.outputs.armhf }}
     steps:
@@ -56,8 +58,11 @@ jobs:
       - name: Run the tests
         run: docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests
       - name: Build an image
-        run: docker compose run --rm -e VERBOSE=1 -e PIGEN_VERSION=tested -e ARCH=${{ matrix.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
+        run: docker compose run --rm -e VERBOSE=1 -e PIGEN_VERSION=tested -e ARCH=${{ matrix.arch }} -e FIRST_USER_NAME -e FIRST_USER_PASS pi
       - run: ls -lh output
+      - uses: ./.github/actions/start-image
+        with:
+          arch: ${{ matrix.arch }}
 
   propose:
     needs: [look, build]
@@ -76,7 +81,7 @@ jobs:
         run: |
           old() { sed -n "s/^ARG $1=//p" Dockerfile; }
           changes=https://github.com/RPi-Distro/pi-gen/compare
-          body="Raspberry Pi has a new version of pi-gen. This makes it the tested version. A 64-bit and a 32-bit image were built with it, and both worked. They were not started on a Pi.
+          body="Raspberry Pi has a new version of pi-gen. This makes it the tested version. A 64-bit and a 32-bit image were built with it and started in an emulator. Both started twice, and logging in worked. They were not started on a real Pi.
 
           - 64-bit: $changes/$(old PIGEN_ARM64)...$ARM64
           - 32-bit: $changes/$(old PIGEN_ARMHF)...$ARMHF"

@@ -14,6 +14,10 @@ on:
         description: 64-bit (arm64) or 32-bit (armhf)
         type: choice
         options: [arm64, armhf]
+      apps:
+        description: Also start every Docker app and log in
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
           shellcheck -s bash builder/apps/*.sh builder/stage-custom/0*/files/*.{sh,bash}
           shellcheck -s sh builder/apps/*/{start.sh,before-start}
           shellcheck -e SC1091 builder/stage-custom/02-features/files/{welcome,kiosk/usr/local/lib/pi-kiosk/*} builder/stage-custom/04-yours/files/first-boot
+          shellcheck tests/start/start.sh
 
       - name: Build the container
         run: docker compose build
@@ -49,16 +54,44 @@ jobs:
           docker compose up --detach
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080 | grep "Pi Image Studio"
 
-  # Builds a real image with the newest pi-gen. Start it from the Actions tab.
+  # Builds a real image with the newest pi-gen, and starts it in an emulator. Start it from the
+  # Actions tab. An ARM runner builds 64-bit images about three times faster.
   image:
     if: github.event_name == 'workflow_dispatch' && inputs.full_build
     needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 150
+    env:
+      FIRST_USER_NAME: ci
+      FIRST_USER_PASS: not-a-secret
     steps:
       - uses: actions/checkout@v7
 
       - name: Build an image
-        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ inputs.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
+        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ inputs.arch }} -e FIRST_USER_NAME -e FIRST_USER_PASS pi
 
       - run: ls -lh output
+
+      - uses: ./.github/actions/start-image
+        with:
+          arch: ${{ inputs.arch }}
+
+  # Downloads every Docker app, starts it and logs in, on the same kind of processor as a Pi has
+  apps:
+    if: github.event_name == 'workflow_dispatch' && inputs.apps
+    needs: test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Make this computer look like a Pi
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-pil
+          sudo useradd --non-unique --uid 1000 pi
+          # Pi-hole answers the questions of the network itself
+          sudo cp /run/systemd/resolve/resolv.conf /run/resolv.conf
+          sudo systemctl disable --now systemd-resolved
+          sudo ln -sf /run/resolv.conf /etc/resolv.conf
+
+      - run: sudo python3 tests/start/apps.py
