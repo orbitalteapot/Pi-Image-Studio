@@ -20,6 +20,10 @@ export function markCurrent(element, yes, value = "true") {
 
 export const $ = (id) => document.getElementById(id);
 
+/** In the desktop app nobody has seen a terminal. */
+export const inApp = navigator.userAgent.includes("Electron/");
+export const GONE = `Studio doesn't answer. ${inApp ? "One moment please." : "Is \"docker compose up\" still running?"}`;
+
 // Some browsers are set up to remember nothing. Then these preferences last until the page is closed
 export function remember(name, value) {
   try { localStorage.setItem(name, value); } catch { /* Not remembered */ }
@@ -59,7 +63,7 @@ export async function api(path, body, { method, signal } = {}) {
     });
   } catch (error) {
     if (error.name === "AbortError") throw error;
-    throw new Error("Studio doesn't answer. Is \"docker compose up\" still running?");
+    throw new Error(GONE);
   }
   const answer = await response.json();
   if (!response.ok) throw Object.assign(new Error(answer.error), answer, { status: response.status });

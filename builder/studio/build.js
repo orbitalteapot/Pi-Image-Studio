@@ -1,6 +1,6 @@
 // The build page: progress, the log, and what to do when the image is ready.
 
-import { $, api, h, icon, markCurrent, toast } from "./tools.js";
+import { $, api, GONE, h, icon, inApp, markCurrent, toast } from "./tools.js";
 
 const PINS = 40;
 const page = $("build");
@@ -100,7 +100,7 @@ function showProgress() {
   const { done, seconds } = progress();
   const number = Math.floor(done * 100);
   percent.replaceChildren(String(number), h("small", {}, "%"));
-  left.textContent = lost ? "Studio doesn't answer. Is \"docker compose up\" still running?" : stopButton.disabled ? "Stopping and cleaning up" : seconds === null ? "Getting ready" : seconds < 45 ? "Almost there" : `About ${duration(seconds)} left`;
+  left.textContent = lost ? GONE : stopButton.disabled ? "Stopping and cleaning up" : seconds === null ? "Getting ready" : seconds < 45 ? "Almost there" : `About ${duration(seconds)} left`;
   setPins(done);
   document.title = `${number}% · Pi Image Studio`;
   noteList.replaceChildren(...notes.map((note) => h("p", {}, note)));
@@ -159,7 +159,7 @@ function buildPage() {
   } }, "Tell me when it's done");
   page.replaceChildren(
     h("div", { class: "building" },
-      title, h("p", { class: "lead" }, "You can close this page. Leave the terminal window open and the computer awake."),
+      title, h("p", { class: "lead" }, inApp ? "You can do something else meanwhile. Leave the computer on." : "You can close this page. Leave the terminal window open and the computer awake."),
       h("div", { class: "meter" }, percent, left), bar, noteList, list,
       h("div", { class: "buttons" }, stopButton, tellMe, h("a", { class: "button quiet", href: "#settings" }, "Back to the settings")),
       logDetails()));

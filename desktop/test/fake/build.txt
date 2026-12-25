@@ -1,0 +1,124 @@
+ Image desk-test Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 724B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 1.64kB done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/debian:trixie-slim
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 66B 0.0s done
+#4 DONE 0.0s
+
+#5 [1/7] FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+#5 resolve docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 0.0s done
+#5 sha256:5d5c1b2e3f4a 0B / 29.78MB 0.2s
+#5 sha256:5d5c1b2e3f4a 8.39MB / 29.78MB 0.6s
+#5 sha256:5d5c1b2e3f4a 22.02MB / 29.78MB 1.2s
+#5 sha256:5d5c1b2e3f4a 29.78MB / 29.78MB 1.9s done
+#5 extracting sha256:5d5c1b2e3f4a 1.4s done
+#5 DONE 3.4s
+
+#6 [4/7] ADD https://github.com/RPi-Distro/pi-gen.git#ef670ac8d460d683c25cebdfededcdf782d7ae92 /pi-gen/armhf
+#6 CACHED
+
+#7 [3/7] ADD https://github.com/RPi-Distro/pi-gen.git#ac7da68984dee90bee0e581a3dd2af067ec824bd /pi-gen/arm64
+#7 CACHED
+
+#8 [internal] load build context
+#8 transferring context: 366.34kB 0.1s done
+#8 DONE 0.1s
+
+#9 [2/7] RUN apt-get update     && apt-get install -y --no-install-recommends         arch-test bc ca-certificates curl debootstrap dosfstools e2fsprogs fdisk file git gpg         kmod libcap2-bin parted pigz qemu-user quilt rsync udev xxd xz-utils zerofree zip         fonts-dejavu-core fonts-droid-fallback fonts-inter fonts-jetbrains-mono fonts-nanum         fonts-noto-color-emoji locales openssl python3 python3-pil tzdata xkb-data     && rm -rf /var/lib/apt/lists/*
+#9 1.693 Get:2 http://deb.debian.org/debian trixie-updates InRelease [47.3 kB]
+#9 1.705 Get:3 http://deb.debian.org/debian-security trixie-security InRelease [43.4 kB]
+#9 1.884 Get:4 http://deb.debian.org/debian trixie/main amd64 Packages [9679 kB]
+#9 2.582 Get:5 http://deb.debian.org/debian trixie-updates/main amd64 Packages [1108 B]
+#9 2.605 Get:6 http://deb.debian.org/debian-security trixie-security/main amd64 Packages [322 kB]
+#9 6.886 Fetched 10.1 MB in 6s (1817 kB/s)
+#9 6.886 Reading package lists...
+#9 11.54 Reading package lists...
+#9 16.30 Reading state information...
+#9 21.35 0 upgraded, 14 newly installed, 0 to remove and 0 not upgraded.
+#9 21.35 Get:1 http://deb.debian.org/debian trixie/main amd64 libcom-err2 amd64 1.47.2-3+b12 [25.0 kB]
+#9 21.38 Get:2 http://deb.debian.org/debian trixie/main amd64 libext2fs2t64 amd64 1.47.2-3+b12 [213 kB]
+#9 21.42 Get:3 http://deb.debian.org/debian trixie/main amd64 libss2 amd64 1.47.2-3+b12 [29.7 kB]
+#9 21.43 Get:4 http://deb.debian.org/debian trixie/main amd64 logsave amd64 1.47.2-3+b12 [24.9 kB]
+#9 21.44 Get:5 http://deb.debian.org/debian trixie/main amd64 e2fsprogs amd64 1.47.2-3+b12 [591 kB]
+#9 21.49 Get:6 http://deb.debian.org/debian trixie/main amd64 libsystemd-shared amd64 257.13-1~deb13u1 [2155 kB]
+#9 21.55 Get:7 http://deb.debian.org/debian trixie/main amd64 libapparmor1 amd64 4.1.0-1 [43.7 kB]
+#9 21.55 Get:8 http://deb.debian.org/debian trixie/main amd64 systemd amd64 257.13-1~deb13u1 [3094 kB]
+#9 21.66 Get:9 http://deb.debian.org/debian trixie/main amd64 libexpat1 amd64 2.9.0-1~deb13u1 [126 kB]
+#9 21.67 Get:10 http://deb.debian.org/debian trixie/main amd64 pigz amd64 2.8-1 [62.7 kB]
+#9 21.68 Get:11 http://deb.debian.org/debian trixie/main amd64 libpython3.13-minimal amd64 3.13.5-2+deb13u5 [863 kB]
+#9 21.70 Get:12 http://deb.debian.org/debian trixie/main amd64 python3.13-minimal amd64 3.13.5-2+deb13u5 [2225 kB]
+#9 21.80 Get:13 http://deb.debian.org/debian trixie/main amd64 python3-minimal amd64 3.13.5-1 [27.2 kB]
+#9 21.82 Get:14 http://deb.debian.org/debian trixie/main amd64 media-types all 13.0.0 [29.3 kB]
+#9 21.83 Get:15 http://deb.debian.org/debian trixie/main amd64 netbase all 6.5 [12.4 kB]
+#9 40.85 Fetched 161 MB in 5s (31.6 MB/s)
+#9 41.05 Unpacking libcom-err2:amd64 (1.47.2-3+b12) ...
+#9 41.27 Unpacking libext2fs2t64:amd64 (1.47.2-3+b12) ...
+#9 41.42 Unpacking libss2:amd64 (1.47.2-3+b12) ...
+#9 41.53 Unpacking logsave (1.47.2-3+b12) ...
+#9 41.65 Setting up libcom-err2:amd64 (1.47.2-3+b12) ...
+#9 41.65 Setting up libext2fs2t64:amd64 (1.47.2-3+b12) ...
+#9 41.65 Setting up libss2:amd64 (1.47.2-3+b12) ...
+#9 41.77 Unpacking e2fsprogs (1.47.2-3+b12) ...
+#9 41.90 Unpacking libsystemd-shared:amd64 (257.13-1~deb13u1) ...
+#9 42.62 Unpacking libapparmor1:amd64 (4.1.0-1) ...
+#9 42.78 Setting up libsystemd-shared:amd64 (257.13-1~deb13u1) ...
+#9 43.02 Unpacking systemd (257.13-1~deb13u1) ...
+#9 43.78 Unpacking libexpat1:amd64 (2.9.0-1~deb13u1) ...
+#9 43.87 Unpacking pigz (2.8-1) ...
+#9 43.99 Unpacking libpython3.13-minimal:amd64 (3.13.5-2+deb13u5) ...
+#9 44.30 Unpacking python3.13-minimal (3.13.5-2+deb13u5) ...
+#9 44.69 Setting up libpython3.13-minimal:amd64 (3.13.5-2+deb13u5) ...
+#9 44.70 Setting up libexpat1:amd64 (2.9.0-1~deb13u1) ...
+#9 44.72 Setting up python3.13-minimal (3.13.5-2+deb13u5) ...
+#9 48.04 Unpacking python3-minimal (3.13.5-1) ...
+#9 48.14 Unpacking media-types (13.0.0) ...
+#9 49.72 Setting up python3-minimal (3.13.5-1) ...
+#9 96.56 Setting up media-types (13.0.0) ...
+#9 96.56 Setting up libgraphite2-3:amd64 (1.3.14-2+deb13u1) ...
+#9 96.57 Setting up liblcms2-2:amd64 (2.16-2+deb13u2) ...
+#9 96.58 Setting up libsharpyuv0:amd64 (1.5.0-0.1) ...
+#9 96.58 Setting up zerofree (1.1.1-1+b1) ...
+#9 96.59 Setting up libxau6:amd64 (1:1.0.11-1) ...
+#9 DONE 124.8s
+
+#10 [3/7] ADD https://github.com/RPi-Distro/pi-gen.git#ac7da68984dee90bee0e581a3dd2af067ec824bd /pi-gen/arm64
+#10 DONE 0.5s
+
+#11 [4/7] ADD https://github.com/RPi-Distro/pi-gen.git#ef670ac8d460d683c25cebdfededcdf782d7ae92 /pi-gen/armhf
+#11 DONE 0.1s
+
+#12 [5/7] COPY builder/ /builder/
+#12 DONE 0.1s
+
+#13 [6/7] RUN chmod +x /builder/pi-image && find /builder -name '*.sh' -exec chmod +x {} +     && python3 -m compileall -q /builder/piimage
+#13 DONE 0.7s
+
+#14 [7/7] WORKDIR /project
+#14 DONE 0.0s
+
+#15 exporting to image
+#15 exporting layers
+#15 exporting layers 43.2s done
+#15 exporting manifest sha256:8adde9d5117bfbde70a441c2bc1a8679575f42c8ce44b927c1f97749b909ed7e
+#15 exporting manifest sha256:8adde9d5117bfbde70a441c2bc1a8679575f42c8ce44b927c1f97749b909ed7e 0.0s done
+#15 exporting config sha256:d788226a527d6ced30194ff102f86dba288a9cf66d5ab32e54adb72e65e4b9d3 0.0s done
+#15 exporting attestation manifest sha256:e6821e5fadc909ccae46b0102ffb88cd53d01ca16f77a90742f64d76942e19aa 0.0s done
+#15 exporting manifest list sha256:e0bcec786315a40f931fa86f62471469e330b11c46b4ba85bc1ded77e41cdbab 0.0s done
+#15 naming to docker.io/library/desk-test:latest done
+#15 unpacking to docker.io/library/desk-test:latest
+#15 unpacking to docker.io/library/desk-test:latest 16.5s done
+#15 DONE 59.9s
+
+#16 resolving provenance for metadata file
+#16 DONE 0.0s
+ Image desk-test Built 
+

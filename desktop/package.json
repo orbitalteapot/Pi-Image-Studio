@@ -1,0 +1,24 @@
+{
+  "name": "pi-image-studio",
+  "productName": "Pi Image Studio",
+  "version": "1.0.0",
+  "description": "Make your own Raspberry Pi OS",
+  "homepage": "https://github.com/orbitalteapot/youtube-pi-image-gen",
+  "author": "orbitalteapot",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "desktopName": "pi-image-studio.desktop",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\" \"test/app/*.test.js\"",
+    "build": "electron-builder --config builder.config.js --publish never",
+    "icons": "node scripts/icons.js"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1"
+  }
+}
