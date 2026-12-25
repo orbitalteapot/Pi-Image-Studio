@@ -1,0 +1,28 @@
+# Used by build.yml and update-pi-gen.yml after they have built an image
+name: Start an image
+description: Starts the image in output/ in an emulator, and checks that it works (see tests/start/start.sh)
+inputs:
+  arch:
+    description: arm64 or armhf, for the name of the results
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the emulator
+      shell: bash
+      run: |
+        docker compose down --volumes # The build's own files are large and no longer needed
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends qemu-system-arm mtools device-tree-compiler sshpass python3-pil
+
+    - name: Start the image
+      shell: bash
+      run: tests/start/start.sh
+
+    - name: Keep the pictures of the screen and the log
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: start-test-${{ inputs.arch }}
+        path: output/start-test/
+        if-no-files-found: ignore

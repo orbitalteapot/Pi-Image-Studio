@@ -33,6 +33,7 @@ jobs:
           shellcheck -x -P SCRIPTDIR builder/stage-custom/*.sh builder/stage-custom/*/*.sh customize/*.sh
           shellcheck -s bash builder/apps/*.sh builder/stage-custom/0*/files/*.{sh,bash}
           shellcheck -e SC1091 builder/stage-custom/02-features/files/{welcome,kiosk/usr/local/lib/pi-kiosk/*} builder/stage-custom/04-yours/files/first-boot
+          shellcheck tests/start/start.sh
 
       - name: Build the container
         run: docker compose build
@@ -48,19 +49,27 @@ jobs:
           docker compose up --detach
           curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8080 | grep "Pi Image Studio"
 
-  # Builds a real image with the newest pi-gen. Start it from the Actions tab.
+  # Builds a real image with the newest pi-gen, and starts it in an emulator. Start it from the
+  # Actions tab. An ARM runner builds 64-bit images about three times faster.
   image:
     if: github.event_name == 'workflow_dispatch' && inputs.full_build
     needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 150
+    env:
+      FIRST_USER_NAME: ci
+      FIRST_USER_PASS: not-a-secret
     steps:
       - uses: actions/checkout@v7
 
       - name: Build an image
-        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ inputs.arch }} -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi
+        run: docker compose run --rm -e VERBOSE=1 -e ARCH=${{ inputs.arch }} -e FIRST_USER_NAME -e FIRST_USER_PASS pi
 
       - run: ls -lh output
+
+      - uses: ./.github/actions/start-image
+        with:
+          arch: ${{ inputs.arch }}
 
   # ghcr.io/<owner>/youtube-pi-image-gen, for use without cloning the project
   publish:
