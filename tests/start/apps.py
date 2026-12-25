@@ -115,6 +115,8 @@ def show(app: str) -> None:
     subprocess.run(["docker", "compose", "ps", "--all"], cwd=COMPOSE / app)
     for box in containers(app):
         print(f"--- {box['Name'].strip('/')}, started again {box['RestartCount']} times")
+        for health in box["State"].get("Health", {}).get("Log", [])[-1:]:
+            print(f"Its last health check ended with {health['ExitCode']}: {health['Output'].strip()}")
         lines = subprocess.run(["docker", "logs", box["Id"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace").stdout.splitlines()
         print("\n".join(lines if len(lines) <= 200 else [*lines[:150], "...", *lines[-50:]]), flush=True)
     subprocess.run(["ss", "--listening", "--tcp", "--udp", "--numeric", "--processes"])
