@@ -9,7 +9,7 @@ Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard ne
 - **Always up to date**: every image is built with Raspberry Pi's newest official build tool and up-to-date packages.
 - **Works on Windows, macOS and Linux**: the only thing you need is Docker.
 
-[Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Add your own files](#add-your-own-packages-files-and-commands) · [Help](#if-something-goes-wrong)
+[Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Move to a new image](#move-to-a-new-image) · [Share an image](#make-an-image-for-other-people) · [Help](#if-something-goes-wrong)
 
 ## Make an image
 
@@ -26,7 +26,7 @@ docker compose up
 **4. Write it to an SD card.** When the build is done, Studio shows what to do. The image is in the `output` folder, with the same guide in `START-HERE.html`.
 
 > [!WARNING]
-> The image and `config.env` contain your passwords. Git ignores both, but don't share them.
+> The image, `config.env` and the `setups` folder contain your passwords. Git ignores them, but don't share them. To make an image you can share, see [below](#make-an-image-for-other-people).
 
 ## What you can choose
 
@@ -53,7 +53,7 @@ Fifteen to choose from, in your own colours and with your own text or logo. You 
 
 ### Apps
 
-28 apps that are set up for you, such as Docker, Home Assistant, Pi-hole, Jellyfin, Kodi, Node-RED, a shared folder and VS Code. Apps that run in Docker are downloaded the first time the Pi has internet.
+33 apps that are set up for you, such as Home Assistant, Pi-hole, Nextcloud, Immich, Jellyfin, Kodi, Tailscale, a shared folder and VS Code. Apps that run in Docker are downloaded the first time the Pi has internet.
 
 ![Choosing apps in Pi Image Studio, with the size of each one](docs/apps.png)
 
@@ -63,6 +63,58 @@ Fifteen to choose from, in your own colours and with your own text or logo. You 
 - **Network**: Wi-Fi, a fixed IP address, or a hotspot made by the Pi itself.
 - **Hardware**: I2C, SPI, serial port, fan, a turned screen and more.
 - **Security**: automatic updates, a firewall, SSH keys and blocking of repeated wrong passwords.
+
+<details>
+<summary><b>Good to know about some of the apps</b></summary>
+
+- **Tailscale or WireGuard?** With both you can reach your home from anywhere. Tailscale is the easy one: type `tailscale up` on the Pi and open the link. WireGuard needs no account, but you have to forward UDP port 51820 to the Pi in your router, and some internet providers make that impossible.
+- **WireGuard** wants a password of at least 12 characters. If yours is shorter, type it twice in a row, or three times if it has fewer than 6 characters.
+- **Immich** has no account at first, and whoever makes the first one is in charge. So make yours right away.
+- **Memory**: Nextcloud needs a Pi with 2 GB, Immich and Frigate need 4 GB each. Immich also recognises people and things if the Pi has 8 GB.
+
+</details>
+
+## Move to a new image
+
+Your things don't have to stay behind on the old SD card. Write the new image to **another** card and start the Pi with it. Then put the old card in a USB card reader, connect it to the Pi, and type this on the Pi:
+
+```sh
+pi-restore
+```
+
+It shows what it found and asks before it copies anything: your files, the shared folder, the data of your apps and your Wi-Fi networks. Nothing on the old card is changed. If a file is different on both, you get the old one, and the other is kept in the folder `pi-restore-kept`.
+
+To make a backup, connect a USB drive and type `pi-backup`. Nothing on the drive is erased, and `pi-restore` can read it later. A backup has your passwords in it, so keep the drive in a safe place.
+
+<details>
+<summary><b>Make a backup every week</b></summary>
+
+Type `sudo crontab -e` and add this line, with the folder where your drive is:
+
+```
+0 3 * * 0 /usr/local/bin/pi-backup /mnt/usb
+```
+
+Old backups aren't deleted, so remove them yourself now and then.
+
+</details>
+
+## Do you have more than one Pi?
+
+Keep a setup for each one, such as "living-room" and "workshop". Click the name at the top of Studio to switch, or to start a new setup as a copy of the one you have. Each setup has its own settings, passwords, logo, animation and desktop background. Everything else in the `customize` folder is shared by all of them.
+
+## Make an image for other people
+
+Turn on **Make an image for other people** under **Your Pi**. Your password, Wi-Fi and SSH keys are then left out, so you can share the image. Whoever uses it does this once:
+
+1. Write the image to an SD card, take the card out and put it back in the computer.
+2. Open the drive called **bootfs**, and in it the file **pi-setup.txt**. If Windows asks to format a drive, choose **Cancel**.
+3. Fill in a password and the Wi-Fi, and save the file.
+4. Put the card in the Pi and turn it on.
+
+Until there is a password, nobody can log in and nothing else starts. If something in the file isn't right, the screen says what, and so does the file `pi-setup-problem.txt` on the card.
+
+Everything in your `customize` folder is in the image too, so check that there are no passwords in it.
 
 ## Add your own packages, files and commands
 
@@ -86,8 +138,10 @@ Everything in the `customize` folder goes into the image:
 | `docker compose run --rm pi setup` | Answer the questions again |
 | `docker compose run --rm pi check` | Check your settings without building |
 | `docker compose run --rm pi preview` | Save the boot animation as `output/boot-preview.webp` |
+| `docker compose run --rm pi setups` | List your setups, if you have more than one Pi |
+| `docker compose run --rm pi use workshop` | Switch to another setup, or start a new one |
 
-Your settings are in `config.env`, which you can also edit yourself. [config.example.env](config.example.env) explains all of them. Environment variables with the same names win over the file, which is useful in CI: `docker compose run --rm -e FIRST_USER_PASS pi`.
+Your settings are in `config.env`, which you can also edit yourself. Other setups wait in the `setups` folder. [config.example.env](config.example.env) explains all of them. Environment variables with the same names win over the file, which is useful in CI: `docker compose run --rm -e FIRST_USER_PASS pi`.
 
 ## If something goes wrong
 
@@ -108,6 +162,8 @@ Your settings are in `config.env`, which you can also edit yourself. [config.exa
 - **You can't reach `<name>.local`.** The first start takes a few minutes. If it still doesn't work, find the Pi's IP address in your router and use that instead.
 - **The animation never ends.** Press Esc to see the messages behind it. To always see them, choose **Text** as the boot screen.
 - **The kiosk doesn't show your page.** Log in with SSH and run `journalctl -t pi-kiosk`. You can change the address in `/etc/default/pi-kiosk`. If the page has its own certificate, such as Cockpit or a NAS, set `KIOSK_FLAGS=--ignore-certificate-errors` there. Then run `sudo systemctl restart pi-kiosk`.
+- **`pi-restore` doesn't find your old card.** Wait a few seconds after you connect it, and try another USB port. If the old Pi still starts with that card, shut it down properly first.
+- **The Wi-Fi of a shared image doesn't work.** Fill it in once more in `pi-setup.txt` on the card, and start the Pi again.
 - **The firewall blocks something you added yourself.** Open its port in `customize/first-boot.sh`, for example `ufw allow 8080/tcp`. Docker apps don't need this: Docker opens their ports itself.
 
 </details>
@@ -137,6 +193,7 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 | [builder/piimage/settings.py](builder/piimage/settings.py) | Every setting. Studio, the terminal and the checks all use this list |
 | [builder/piimage/apps.py](builder/piimage/apps.py), [builder/apps](builder/apps) | The apps and the starting points |
 | [builder/piimage/themes.py](builder/piimage/themes.py) | The boot animations |
+| [builder/piimage/first_start.py](builder/piimage/first_start.py) | Sets up an image for other people, on the Pi itself |
 | [builder/studio](builder/studio) | The web page |
 
 Every build uses the newest pi-gen from Raspberry Pi's repository. If a new version ever breaks something, choose **Advanced → Raspberry Pi's build tool → Tested**. That is the version in the [Dockerfile](Dockerfile), and a [weekly check on GitHub](.github/workflows/update-pi-gen.yml) suggests an update when images built with a newer one work.
