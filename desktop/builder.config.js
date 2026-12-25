@@ -39,7 +39,7 @@ export default {
 
   linux: {
     publish, target: ["AppImage", "deb"], artifactName: "Pi-Image-Studio-Linux-${arch}.${ext}", icon: "build/linux", executableName: "pi-image-studio", syncDesktopName: true,
-    category: "Utility", synopsis: "Make your own Raspberry Pi OS", maintainer: "orbitalteapot <https://github.com/orbitalteapot/youtube-pi-image-gen>",
+    category: "Utility", synopsis: "Make your own Raspberry Pi OS", maintainer: "orbitalteapot <https://github.com/orbitalteapot/Pi-Image-Studio>",
     description: "Make your own Raspberry Pi OS, with your login, Wi-Fi, apps and boot animation already in it.",
   },
   toolsets: { appimage: "1.0.3" }, // Starts on systems without FUSE 2, such as new versions of Ubuntu

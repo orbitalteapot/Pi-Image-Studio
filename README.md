@@ -13,7 +13,7 @@ Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard ne
 
 ## The app: no terminal needed
 
-Download Pi Image Studio for your computer from the [releases page](https://github.com/orbitalteapot/youtube-pi-image-gen/releases) and open it:
+Download Pi Image Studio for your computer from the [releases page](https://github.com/orbitalteapot/Pi-Image-Studio/releases) and open it:
 
 | Your computer | File |
 | --- | --- |
@@ -43,7 +43,7 @@ Would you rather not install an app? Everything also works in your browser:
 
 **1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. You need about 12 GB of free disk space, 35 GB for an image with a desktop, or 60 GB for "Desktop + apps".
 
-**2. Download this project**: [get the ZIP file](https://github.com/orbitalteapot/youtube-pi-image-gen/archive/refs/heads/main.zip) and unpack it, or use `git clone https://github.com/orbitalteapot/youtube-pi-image-gen.git`. Then open a terminal in the folder that has `compose.yaml` in it, and type:
+**2. Download this project**: [get the ZIP file](https://github.com/orbitalteapot/Pi-Image-Studio/archive/refs/heads/main.zip) and unpack it, or use `git clone https://github.com/orbitalteapot/Pi-Image-Studio.git`. Then open a terminal in the folder that has `compose.yaml` in it, and type:
 
 ```sh
 docker compose up

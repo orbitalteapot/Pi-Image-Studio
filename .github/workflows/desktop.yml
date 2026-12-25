@@ -3,7 +3,7 @@
 # Without the secrets below, the apps aren't signed.
 name: Desktop app
 
-# Minutes on Windows and macOS are expensive, so a change in the files that the app only takes along
+# Building on Windows and macOS takes a while, so a change in the files that the app only takes along
 # (such as Studio itself) is tested on Linux.
 on:
   workflow_dispatch:

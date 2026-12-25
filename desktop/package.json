@@ -3,7 +3,7 @@
   "productName": "Pi Image Studio",
   "version": "1.0.0",
   "description": "Make your own Raspberry Pi OS",
-  "homepage": "https://github.com/orbitalteapot/youtube-pi-image-gen",
+  "homepage": "https://github.com/orbitalteapot/Pi-Image-Studio",
   "author": "orbitalteapot",
   "license": "MIT",
   "private": true,

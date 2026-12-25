@@ -18,7 +18,7 @@ const FILES = app.isPackaged ? path.join(process.resourcesPath, "project") : pro
 const CHANGES = path.join(app.isPackaged ? process.resourcesPath : HERE, "compose.desktop.yaml");
 const START = "app://start/";
 const PAGES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
-const WEBSITE = "https://github.com/orbitalteapot/youtube-pi-image-gen";
+const WEBSITE = "https://github.com/orbitalteapot/Pi-Image-Studio";
 
 const saved = path.join(app.getPath("userData"), "state.json");
 let memory = {}; // The folder and the place of the window
