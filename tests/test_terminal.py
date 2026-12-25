@@ -47,6 +47,10 @@ class Wizard(ProjectTest):
                         TIMEZONE_DEFAULT="Europe/Oslo")
         self.assertEqual(self.ask(before, False, [""] * 10, ["", ""]), before)
 
+    def test_an_image_for_other_people_needs_no_password(self):
+        before = values(SHARE_IMAGE="1", FIRST_USER_PASS="")
+        self.assertEqual(self.ask(before, False, [""] * 8, []), before)
+
     def test_another_wifi_network_needs_another_password(self):
         before = values(WPA_ESSID="Home", WPA_PASSWORD="hunter22")
         found = self.ask(before, False, ["", "", "", "", "", "", "Cafe", "y", "", "", ""], ["", ""])

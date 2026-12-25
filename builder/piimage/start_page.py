@@ -34,7 +34,20 @@ def picture(values: Values, project: Path) -> str:
     return f'<img class="screen" width="960" height="540" alt="The boot screen of your Pi" src="data:image/webp;base64,{data}">'
 
 
+def setup_step(values: Values) -> str:
+    """Only in an image for other people, who fill in their own password and Wi-Fi"""
+    if values["SHARE_IMAGE"] != "1":
+        return ""
+    return ("<li><h3>Fill in your password and Wi-Fi</h3><ul>"
+            "<li>Take the card out of your computer and put it back in.</li>"
+            "<li>Open the drive called <b>bootfs</b>. If Windows asks to format a drive, choose <b>Cancel</b>.</li>"
+            f"<li>Open the file {code('pi-setup.txt')} in it, choose a password, and fill in the name and password of your Wi-Fi. Save the file.</li></ul></li>")
+
+
 def network_help(values: Values) -> str:
+    if values["SHARE_IMAGE"] == "1":
+        return (f"<p>It joins the Wi-Fi that you filled in, or uses a network cable. If something in {code('pi-setup.txt')} isn't right, the screen says what. "
+                f"It's also in the file {code('pi-setup-problem.txt')} on the card.</p>")
     if values["HOTSPOT_NAME"]:
         return f"<p>Your Pi makes its own Wi-Fi network. Connect to <b>{escape(values['HOTSPOT_NAME'])}</b> first, with the hotspot password you chose.</p>"
     if values["WPA_ESSID"]:
@@ -55,6 +68,8 @@ def login_help(values: Values, host: str) -> str:
         proof = "You need the SSH key you added." if values["PUBKEY_ONLY_SSH"] == "1" else "Use the password you chose. Nothing shows while you type it."
         parts.append(f"<p>{'Or to' if desktop else 'To'} log in from another computer, open Terminal there (on Windows: PowerShell) and type:</p><pre>ssh {escape(user)}@{escape(host)}</pre>"
                      f"<p>Answer <b>yes</b> the first time. {proof}</p>")
+        if values["SHARE_IMAGE"] == "1":
+            parts.append(f"<p>If you changed the name in {code('pi-setup.txt')}, use that instead of {code(values['TARGET_HOSTNAME'])} everywhere.</p>")
     elif values["IMAGE_TYPE"] == "lite" and "kodi" in split_list(values["APPS"]):
         parts.append("<p>Kodi starts on the TV. You can't log in on this Pi, because SSH is off. Turn it on and build again if you want to.</p>")
     elif not desktop:
@@ -101,6 +116,9 @@ def address_help(values: Values, host: str) -> str:
 def trouble(values: Values, host: str) -> str:
     """Questions and answers for when something doesn't work"""
     answers = {f"{host} isn't found": address_help(values, host)}
+    if values["SHARE_IMAGE"] == "1":
+        answers["The Wi-Fi doesn't work"] = (
+            f"Turn the Pi off and put its card in your computer. Fill in the Wi-Fi in {code('pi-setup.txt')} once more, save the file, and start the Pi with the card again.")
     if values["ENABLE_SSH"] == "1":
         answers["SSH says that the host identification has changed"] = (
             f"That is normal when you used the same name for an earlier image. Type {code('ssh-keygen -R ' + host)} once, and log in again.")
@@ -114,6 +132,8 @@ def write_start_page(path: Path, values: Values, apps: Sequence[str], image: str
     name, user = values["TARGET_HOSTNAME"], values["FIRST_USER_NAME"]
     host = f"{name}.local"
     path.write_text(Template(TEMPLATE.read_text(encoding="utf-8")).substitute(
-        name=escape(name), host=escape(host), image=escape(image), picture=picture(values, project), network=network_help(values),
+        name=escape(name), host=escape(host), image=escape(image), picture=picture(values, project), setup=setup_step(values), network=network_help(values),
+        share="The image doesn't have your passwords in it, so you can share it. Everything in your customize folder is in it."
+        if values["SHARE_IMAGE"] == "1" else "The image has your passwords in it, so don't share it. This page doesn't.",
         login=login_help(values, host), apps=app_section(apps, host, user), trouble=trouble(values, host),
     ), encoding="utf-8")

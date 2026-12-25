@@ -176,7 +176,7 @@ def ask_region(values: Values, new: bool) -> None:
 
 
 def ask_wifi(values: Values, new: bool) -> None:
-    if values["HOTSPOT_NAME"] or values["DISABLE_WIFI"] == "1":
+    if values["HOTSPOT_NAME"] or values["DISABLE_WIFI"] == "1" or values["SHARE_IMAGE"] == "1":
         return
     heading("Wi-Fi")
     if not yes_no("Connect to your Wi-Fi?", new or bool(values["WPA_ESSID"])):
@@ -247,7 +247,8 @@ def wizard(values: Values, project: Path, new: bool) -> Values:
     ask_preset(values, new)
     heading("Your login")
     ask_setting("FIRST_USER_NAME", "Username", values)
-    ask_secret("FIRST_USER_PASS", "Password", values)
+    if values["SHARE_IMAGE"] != "1":
+        ask_secret("FIRST_USER_PASS", "Password", values)
     ask_region(values, new)
     ask_wifi(values, new)
     heading("Remote access")
@@ -294,10 +295,15 @@ def show_done(values: Values, event: dict) -> None:
     print("  1. Open Raspberry Pi Imager (https://www.raspberrypi.com/software/)")
     print('  2. Choose your Pi, then "Use custom" and pick the image. Skip the customisation')
     print("     step: your settings are already in the image.")
+    share = values["SHARE_IMAGE"] == "1"
+    if share:
+        print("     Then put the card in the computer again, open the drive called bootfs, and")
+        print("     fill in a password and your Wi-Fi in the file pi-setup.txt.")
     print("  3. Put the card in your Pi and turn it on. The first start takes a few minutes.")
     if values["ENABLE_SSH"] == "1":
         print(f"  4. Log in from another computer: {bold('ssh ' + values['FIRST_USER_NAME'] + '@' + values['TARGET_HOSTNAME'] + '.local')}")
-    print("\nThe image has your passwords in it, so don't share it.")
+    print("\nYour passwords aren't in the image, so you can share it. What is in your customize folder is in it."
+          if share else "\nThe image has your passwords in it, so don't share it.")
 
 
 # ---- Progress ----

@@ -159,6 +159,11 @@ class SettingsTest(StudioTest):
             answer = self.json("POST", "/api/check", {"values": values(WPA_ESSID="Home", WPA_PASSWORD=password)})
             self.assertIn({"label": "Network", "value": network}, answer["summary"])
 
+    def test_summary_of_an_image_for_other_people(self):
+        answer = self.json("POST", "/api/check", {"values": values(SHARE_IMAGE="1", FIRST_USER_PASS="", WPA_ESSID="Home")})
+        self.assertEqual(answer["problems"], {})
+        self.assertIn({"label": "Network", "value": "Chosen in pi-setup.txt"}, answer["summary"])
+
     def test_a_file_that_cant_be_written_is_explained(self):
         (self.project / "config.env.tmp").mkdir()
         self.assertIn("config.env.tmp", self.json("POST", "/api/save", {"values": values()}, status=500)["error"])

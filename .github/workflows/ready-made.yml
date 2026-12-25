@@ -1,0 +1,81 @@
+# Makes images that anyone can download and use, without a password in them: whoever uses one
+# fills in pi-setup.txt on the SD card. Start it from the Actions tab. It takes a few hours, and
+# makes a draft release. Look at the draft, and press "Publish release" if it's good.
+#
+# Only starting points that need nothing filled in and that we may pass on. Visual Studio Code's
+# licence doesn't allow that, so "Coding" isn't here.
+name: Ready-made images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: ready-made
+
+jobs:
+  # One job, so the images share the base system in Docker's volume
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Create the draft
+        id: draft
+        run: |
+          tag="images-$(date +%F)"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            tag="$tag-$GITHUB_RUN_NUMBER"
+          fi
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Ready-made images, $(date '+%-d %B %Y')" --notes "The images are still being made."
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build the images
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          for key in basic server smarthome media; do
+            mapfile -t settings < <(python3 .github/ready-made.py settings "$key")
+            echo "::group::$key"
+            docker compose run --rm -e VERBOSE=1 "${settings[@]}" pi
+            echo "::endgroup::"
+            about="$RUNNER_TEMP/release/$key.json"
+            docker compose run --rm -T --entrypoint sh pi -c 'cat /work/deploy/*.os.json' > "$about"
+            image="output/$(jq -er .image_filename "$about")"
+            echo "$(jq -er .image_download_sha256 "$about")  $image" | sha256sum --check
+
+            # START TEST: if tests/start can start an image, call it here with "$image", before the upload
+
+            gh release upload "$TAG" "$image"
+            sudo rm -f output/*.img.xz # The next image needs the room
+            df -h /
+          done
+
+      - name: Finish the draft
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          python3 .github/ready-made.py release "$RUNNER_TEMP/release" "$GITHUB_REPOSITORY" "$TAG"
+          cd "$RUNNER_TEMP/release"
+          gh release upload "$TAG" SHA256SUMS ./*.rpi-imager-manifest
+          gh release edit "$TAG" --draft --notes-file notes.md
+          echo "The draft is ready. Look at it and press Publish: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the draft of a failed build
+        if: (failure() || cancelled()) && steps.draft.outputs.tag
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: gh release delete "$TAG" --yes

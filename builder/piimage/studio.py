@@ -70,7 +70,7 @@ def public(values: Values) -> Values:
 
 def describe_groups() -> list[dict]:
     return [{"key": group.key, "label": group.label, "help": group.help, "settings": [{
-        "name": s.name, "label": s.label, "kind": s.kind, "default": s.default, "help": s.help, "placeholder": s.placeholder, "advanced": s.advanced,
+        "name": s.name, "label": s.label, "kind": s.kind, "default": s.default, "help": s.help, "placeholder": s.placeholder, "advanced": s.advanced, "personal": s.personal,
         "options": [{"value": value, "label": label, "help": text} for value, label, text in s.options],
         "needs": [s.needs[0], list(s.needs[1])] if s.needs else None,
     } for s in group.settings]} for group in settings.GROUPS]
@@ -87,7 +87,10 @@ def summary(values: Values) -> list[dict]:
     def chosen(name: str) -> str:
         return next((label for value, label, _ in SETTINGS[name].options if value == values[name]), values[name])
 
-    network = "Network cable"
+    share = values["SHARE_IMAGE"] == "1"
+    if share:  # What was filled in before is still in config.env, but not in the image
+        values = {name: SETTINGS[name].default if SETTINGS[name].personal else value for name, value in values.items()}
+    network = "Chosen in pi-setup.txt" if share else "Network cable"
     if values["WPA_ESSID"]:
         network = f"Wi-Fi “{values['WPA_ESSID']}”" + ("" if values["WPA_PASSWORD"] else ", without a password")
     elif values["HOTSPOT_NAME"]:
@@ -101,7 +104,7 @@ def summary(values: Values) -> list[dict]:
         ("System", chosen("IMAGE_TYPE")),
         ("Works on", chosen("ARCH")),
         ("Name", values["TARGET_HOSTNAME"] + ".local"),
-        ("Login", values["FIRST_USER_NAME"] or "Not chosen yet"),
+        ("Login", (values["FIRST_USER_NAME"] or "Not chosen yet") + (", with the password in pi-setup.txt" if share else "")),
         ("Network", network),
         ("Remote access", access),
         ("Region", settings.country_names().get(values["WPA_COUNTRY"], values["WPA_COUNTRY"])),

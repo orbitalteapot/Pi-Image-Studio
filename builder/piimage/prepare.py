@@ -13,6 +13,8 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .apps import APPS
+from .first_start import form
+from .rules import network_file, wifi_name, wifi_password
 from .settings import SETTINGS, Values, chosen_apps, is_used, split_list
 from .splash import Splash, find_file, kiosk_still, wallpaper
 from .themes import THEMES
@@ -100,6 +102,14 @@ def own_wallpaper(project: Path) -> Path:
     raise ProjectError("You chose your own desktop background, but there is no picture called customize/wallpaper.jpg or customize/wallpaper.png.")
 
 
+def shared_files(project: Path) -> list[str]:
+    """What goes from customize/ into an image for other people, and could have a password in it."""
+    files = project / "customize/files"
+    found = ["customize/files"] if any(path.is_file() and path.name not in (".gitkeep", ".DS_Store") for path in files.rglob("*")) else []
+    found += ["customize/apps"] if own_apps(project) else []
+    return found + [f"customize/{name}" for name in ("setup.sh", "first-boot.sh") if script(project / "customize" / name)]
+
+
 def make_splash(values: Values, project: Path) -> Splash | None:
     return Splash.from_settings(values, project / "customize/splash") if values["SPLASH"] in THEMES else None
 
@@ -114,8 +124,11 @@ def check_project(values: Values, project: Path) -> list[str]:
     if values["WALLPAPER"] == "custom":
         own_wallpaper(project)
     homes = project / "customize/files/home"
-    return [f"customize/files/home/{path.name} isn't your home folder, because your username is {values['FIRST_USER_NAME']}."
+    notes = [f"customize/files/home/{path.name} isn't your home folder, because your username is {values['FIRST_USER_NAME']}."
             for path in (sorted(homes.iterdir()) if homes.is_dir() else []) if path.is_dir() and path.name != values["FIRST_USER_NAME"]]
+    if values["SHARE_IMAGE"] == "1" and (own := shared_files(project)):
+        notes.append(f"Everyone who gets this image also gets what is in {', '.join(own)}. Make sure that there are no passwords or keys in it.")
+    return notes
 
 
 # ---- Files for the image ----
@@ -133,20 +146,6 @@ def make_folders(folder: Path) -> None:
         if not path.exists():
             path.mkdir()
             path.chmod(0o755)
-
-
-def network_file(name: str, *sections: tuple[str, dict[str, str]]) -> str:
-    sections = (("connection", {"id": name, "type": name if name == "ethernet" else "wifi"}), *sections)
-    return "\n".join(f"[{title}]\n" + "".join(f"{key}={value}\n" for key, value in lines.items()) for title, lines in sections)
-
-
-def wifi_name(name: str) -> str:
-    """As bytes, so spaces, emoji and semicolons all work."""
-    return "".join(f"{byte};" for byte in name.encode())
-
-
-def wifi_password(password: str) -> dict[str, str]:
-    return {"key-mgmt": "wpa-psk", "psk": password.replace("\\", r"\\").replace(" ", r"\s")}
 
 
 def network_profiles(values: Values) -> dict[str, str]:
@@ -245,7 +244,8 @@ def write_rootfs(values: Values, project: Path, apps: list[str], root: Path) -> 
 
     if values["WELCOME"] == "1":
         from .banner import banner
-        text = banner(values["WELCOME_TEXT"] or values["TARGET_HOSTNAME"], values["SPLASH_COLOR"])
+        name = "Hello" if values["SHARE_IMAGE"] == "1" else values["TARGET_HOSTNAME"]  # Other people can change the name
+        text = banner(values["WELCOME_TEXT"] or name, values["SPLASH_COLOR"])
         write(root / "usr/local/share/pi-image/banner", text.rstrip("\n") + "\n")
 
     if values["KIOSK_URL"]:
@@ -262,6 +262,18 @@ def write_rootfs(values: Values, project: Path, apps: list[str], root: Path) -> 
             copy_app(BUILDER / "apps" / key, root / "opt/compose" / key)
     for app in own_apps(project):
         copy_app(app, root / "opt/compose" / app.name)
+
+
+def write_first_start(values: Values, apps: list[str], shell: str, root: Path) -> None:
+    """What sets up an image for other people on the Pi, with their own pi-setup.txt."""
+    folder = root / "usr/local/lib/pi-image"
+    for name in ("__init__.py", "first_start.py", "rules.py"):
+        write(folder / "piimage" / name, (BUILDER / "piimage" / name).read_bytes())
+    for key in apps:
+        if (source := BUILDER / f"apps/{key}.password.sh").exists():
+            write(folder / "apps" / source.name, read_text(source))
+    write(folder / "settings", re.sub("(?m)^APT_PROXY=.*\n", "", shell))  # An address in your own network
+    write(root / "boot/firmware/pi-setup.txt", form(values))
 
 
 def password_hash(password: str) -> str:
@@ -287,10 +299,12 @@ def prepare(values: Values, project: Path, out: Path) -> None:
         "CHOSEN_APPS": " ".join(apps),
         "OPEN_PORTS": " ".join(dict.fromkeys(port for key in apps for port in APPS[key].ports)),
     }
-    write(out / "settings", "".join(f"{name}={shlex.quote(value)}\n" for name, value in shell.items()))
+    settings = "".join(f"{name}={shlex.quote(value)}\n" for name, value in shell.items())
+    write(out / "settings", settings)
 
-    write(out / "password.hash", password_hash(values["FIRST_USER_PASS"]) + "\n", 0o600)
-    if any(APPS[key].password for key in apps):
+    share = values["SHARE_IMAGE"] == "1"
+    write(out / "password.hash", ("!" if share else password_hash(values["FIRST_USER_PASS"])) + "\n", 0o600)  # ! = nobody can log in
+    if not share and any(APPS[key].password for key in apps):
         write(out / "password", values["FIRST_USER_PASS"] + "\n", 0o600)
     if values["CONNECT_KEY"]:
         write(out / "connect.key", values["CONNECT_KEY"], 0o600)
@@ -307,3 +321,5 @@ def prepare(values: Values, project: Path, out: Path) -> None:
             write(out / name, content)
 
     write_rootfs(values, project, apps, out / "rootfs")
+    if share:
+        write_first_start(values, apps, settings, out / "rootfs")

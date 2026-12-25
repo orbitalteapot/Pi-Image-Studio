@@ -10,4 +10,3 @@ cat >> /etc/samba/smb.conf << EOF
    force user = $FIRST_USER_NAME
 EOF
 testparm -s > /dev/null
-cat "$PASSWORD_FILE" "$PASSWORD_FILE" | smbpasswd -s -a "$FIRST_USER_NAME"
