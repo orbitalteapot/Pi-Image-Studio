@@ -1,9 +1,14 @@
+import base64
+import contextlib
+import hashlib
 import io
 import os
+import pwd
 import re
+import shutil
+import sqlite3
 import subprocess
 import unittest
-from contextlib import contextmanager
 from unittest import mock
 
 from PIL import Image
@@ -81,7 +86,7 @@ def read_with_bash(path, *names: str) -> list[str]:
     return result.stdout.split("\0")[:-1]
 
 
-@contextmanager
+@contextlib.contextmanager
 def stand_ins():
     """The big letters and the Plymouth theme have their own tests and take a while."""
     theme = mock.Mock(write_theme=lambda splash, folder, upside_down: (folder / "pi-image.plymouth").write_text(f"{splash.theme} {upside_down}"))
@@ -200,6 +205,59 @@ class Catalogue(unittest.TestCase):
     def test_package_names(self):
         for key, app in APPS.items():
             self.assertTrue(all(re.fullmatch("[a-z0-9][a-z0-9+.-]+", name) for name in app.packages), key)
+
+    def test_no_two_apps_use_the_same_port(self):
+        ports = [port for app in APPS.values() for port in app.ports]
+        self.assertEqual(sorted(ports), sorted(set(ports)))
+
+    def test_the_firewall_knows_the_ports_of_docker_apps(self):
+        for key, app in APPS.items():
+            if app.container:
+                published = re.findall(r'^ +- "(\d+):\d+(?:/(\w+))?"', (ROOT / f"builder/apps/{key}/compose.yaml").read_text(), re.M)
+                for port, protocol in published:
+                    self.assertTrue({f"{port}/{protocol or 'tcp'}", port} & set(app.ports), (key, port))
+
+
+@unittest.skipUnless(shutil.which("perl") and shutil.which("openssl"), "needs what Raspberry Pi OS has")
+class PasswordScripts(ProjectTest):
+    PASSWORDS = "a'b", '-"$HOME \\', " æ`id` #%s ", "\U0001f600" * 6, "é" * 127
+
+    def run_script(self, key, password):
+        # Not in the real /opt
+        script = (ROOT / f"builder/apps/{key}.password.sh").read_text().replace("/opt/compose", str(self.project / "customize"))
+        file = self.put("password", password + "\n")
+        user = pwd.getpwuid(os.getuid()).pw_name
+        for _ in range(2):  # Running it again must be fine
+            subprocess.run(["bash", "-e"], input=script, text=True, check=True,
+                           env={"PATH": os.environ["PATH"], "PASSWORD_FILE": str(file), "FIRST_USER_NAME": user})
+        return user
+
+    def test_wireguard(self):
+        for password in self.PASSWORDS:
+            self.put("wireguard/data/x", "")
+            self.run_script("wireguard", password)
+            saved = (self.project / "customize/wireguard/data/password").read_text(encoding="utf-8").removesuffix("\n")
+            self.assertGreaterEqual(len(saved), 12)
+            self.assertEqual(saved.replace(password, ""), "")
+        self.assertEqual(saved, password)  # Long enough already
+
+    def test_frigate(self):
+        for password in self.PASSWORDS:
+            user = self.run_script("frigate", password)
+            with contextlib.closing(sqlite3.connect(self.project / "customize/frigate/data/config/frigate.db")) as db:
+                [(name, saved)] = db.execute('SELECT username, password_hash FROM "user"')
+            kind, rounds, salt, key = saved.split("$")
+            self.assertEqual((name, kind), (user, "pbkdf2_sha256"))
+            self.assertEqual(base64.b64decode(key), hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), int(rounds)))
+
+    def test_nextcloud(self):
+        for password in self.PASSWORDS:
+            self.put("nextcloud/data/setup/x", "")
+            self.run_script("nextcloud", password)
+            saved = (self.project / "customize/nextcloud/data/setup/password.hash").read_text().strip()
+            again = subprocess.run(["perl", "-e", "print crypt(<STDIN>, shift)", saved], input=password.encode(), capture_output=True, check=True)
+            self.assertRegex(saved, r"^\$2y\$10\$.{53}$")
+            self.assertEqual(again.stdout.decode(), saved)
 
 
 if __name__ == "__main__":

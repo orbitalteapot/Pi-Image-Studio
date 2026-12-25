@@ -1,0 +1,48 @@
+services:
+  immich:
+    image: ghcr.io/immich-app/immich-server:v4
+    container_name: immich
+    restart: unless-stopped
+    user: "1000:1000" # The first user on the Pi
+    depends_on:
+      - database
+      - redis
+    ports:
+      - "2283:2283"
+    environment:
+      DB_HOSTNAME: database
+      DB_DATABASE_NAME: immich
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${DATABASE_PASSWORD}
+      REDIS_HOSTNAME: redis
+      IMMICH_CONFIG_MACHINE_LEARNING_ENABLED: ${MACHINE_LEARNING:-}
+      IMMICH_CONFIG_MACHINE_LEARNING_URLS: http://machine-learning:3003
+    volumes:
+      - ./data/photos:/data
+      - ./data/cache:/cache
+      - /srv/shared:/shared:ro # To also show the photos in it: Administration, External Libraries, /shared
+      - /etc/localtime:/etc/localtime:ro
+  machine-learning: # Recognises people and things. Needs 6 GB of memory: see before-start
+    image: ghcr.io/immich-app/immich-machine-learning:v4
+    container_name: immich-machine-learning
+    restart: unless-stopped
+    profiles: [machine-learning]
+    user: "1000:1000"
+    volumes:
+      - ./data/models:/cache
+  redis:
+    image: valkey/valkey:9
+    container_name: immich-redis
+    restart: unless-stopped
+  database:
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0 # Belongs to the version of Immich
+    container_name: immich-database
+    restart: unless-stopped
+    shm_size: 128mb
+    environment:
+      POSTGRES_DB: immich
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - ./data/database:/var/lib/postgresql

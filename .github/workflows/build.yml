@@ -32,6 +32,7 @@ jobs:
         run: |
           shellcheck -x -P SCRIPTDIR builder/stage-custom/*.sh builder/stage-custom/*/*.sh customize/*.sh
           shellcheck -s bash builder/apps/*.sh builder/stage-custom/0*/files/*.{sh,bash}
+          shellcheck -s sh builder/apps/*/{start.sh,before-start}
           shellcheck -e SC1091 builder/stage-custom/02-features/files/{welcome,kiosk/usr/local/lib/pi-kiosk/*} builder/stage-custom/04-yours/files/first-boot
 
       - name: Build the container

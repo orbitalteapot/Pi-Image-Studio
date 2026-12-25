@@ -1,0 +1,17 @@
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: tailscale
+    restart: unless-stopped
+    network_mode: host # So you reach the Pi itself with it, and all its apps
+    # Only the program itself. The image's own start script stops when nobody has logged in within a minute
+    command: tailscaled --statedir=/var/lib/tailscale --port=41641
+    environment:
+      TS_DEBUG_FIREWALL_MODE: nftables # The same kind as the Pi. The image prefers an older one
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun
+    volumes:
+      - ./data:/var/lib/tailscale

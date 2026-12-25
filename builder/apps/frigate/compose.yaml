@@ -1,0 +1,18 @@
+services:
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:stable
+    container_name: frigate
+    restart: unless-stopped
+    stop_grace_period: 30s
+    privileged: true # For the Pi's video chip, and for a Coral or Hailo if you have one
+    shm_size: 256mb # Enough for about five cameras
+    ports:
+      - "8971:8971"
+    volumes:
+      - ./data/config:/config
+      - ./data/recordings:/media/frigate
+      - /etc/localtime:/etc/localtime:ro
+      - type: tmpfs # Short pieces of video stay in memory, which saves the SD card
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000

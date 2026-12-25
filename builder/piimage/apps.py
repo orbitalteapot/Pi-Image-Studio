@@ -16,7 +16,7 @@ class App:
     group: str
     packages: tuple[str, ...] = ()
     recommends: bool = False  # Also install what the packages recommend. Often much bigger
-    megabytes: int = 0  # Roughly how much bigger the image gets
+    megabytes: int = 0  # Roughly how much bigger the image gets. For an app in Docker: room on the card, if it needs more than most
     desktop: bool = False  # Needs the desktop
     only_64bit: bool = False
     container: bool = False  # Runs in Docker
@@ -46,11 +46,23 @@ APPS: dict[str, App] = {
                      link="https://{host}:9443", usage="Log in as admin, with the password of your Pi. Your browser warns about the certificate the first time"),
     "uptimekuma": App("Uptime Kuma", "Get a message when a website or device goes down", "Server", container=True, ports=("3001/tcp",),
                       link="http://{host}:3001"),
+    "nextcloud": App("Nextcloud", "Your own cloud for files, calendar and contacts. Needs 2 GB of memory", "Server", container=True, password=True, only_64bit=True,
+                     megabytes=5000, ports=("8081/tcp",), link="http://{host}:8081",
+                     usage="Log in with your username and password. The folder \"Shared\" in it is /srv/shared on the Pi"),
+    "tailscale": App("Tailscale", "Reach your Pi from anywhere, without changing your router", "Server", container=True, ports=("41641/udp",),
+                     usage="Log in on the Pi, type \"tailscale up\" and open the link it shows. Then install Tailscale on your phone and computer too"),
+    "wireguard": App("WireGuard", "Your own VPN, to reach your home network from anywhere", "Server", container=True, password=True, only_64bit=True,
+                     ports=("51820/udp", "51821/tcp"), link="http://{host}:51821",
+                     usage="Log in with your username and password. If the password has fewer than 12 characters, type it twice. "
+                           "In your router, forward UDP port 51820 to the Pi"),
     # ---- Smart home ----
     "homeassistant": App("Home Assistant", "Control lights, heating and everything else", "Smart home", container=True, only_64bit=True,
                          ports=("8123/tcp",), link="http://{host}:8123"),
     "pihole": App("Pi-hole", "Block ads on your whole network", "Smart home", container=True, password=True, ports=("53", "8053/tcp"),
                   link="http://{host}:8053/admin", usage="Then set the Pi's address as DNS server in your router"),
+    "frigate": App("Frigate", "Security cameras that recognise people. Needs 4 GB of memory", "Smart home", container=True, password=True, only_64bit=True,
+                   megabytes=10000, ports=("8971/tcp",), link="https://{host}:8971",
+                   usage="Log in with your username and password, and add your cameras in the settings. Your browser warns about the certificate the first time"),
     "nodered": App("Node-RED", "Connect things by drawing lines between boxes", "Smart home", container=True, ports=("1880/tcp",),
                    link="http://{host}:1880", usage="It has no password until you set one"),
     "mosquitto": App("MQTT", "Messages between sensors and smart home apps, with Mosquitto", "Smart home", ("mosquitto", "mosquitto-clients"),
@@ -60,6 +72,9 @@ APPS: dict[str, App] = {
                 usage="Starts on the TV by itself with Lite. On the desktop it's in the menu. To see your films, choose Videos, Files, Add videos, and pick their folder"),
     "jellyfin": App("Jellyfin", "Stream your own films and music, like a private Netflix", "Media", container=True, only_64bit=True,
                     ports=("8096/tcp", "7359/udp"), link="http://{host}:8096", usage="Put films in /srv/shared, and choose the folder /media when Jellyfin asks"),
+    "immich": App("Immich", "Your own photo library, like Google Photos. Needs 4 GB of memory, or 8 GB to recognise people", "Media", container=True, only_64bit=True,
+                  megabytes=8000, ports=("2283/tcp",), link="http://{host}:2283",
+                  usage="Make your account right away, because the first one is in charge. Then log in with the Immich app on your phone"),
     "dlna": App("TV media server", "Smart TVs find your films and music by themselves", "Media", ("minidlna",), megabytes=174,
                 ports=("8200/tcp", "1900/udp"), usage="Choose your Pi as a source on the TV. Put films in /srv/shared/Films and music in /srv/shared/Music"),
     "airplay": App("AirPlay speaker", "Play sound from an iPhone or Mac", "Media", ("shairport-sync",), megabytes=13,

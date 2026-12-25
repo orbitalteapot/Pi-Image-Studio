@@ -13,6 +13,9 @@ for APP in ${CHOSEN_APPS}; do
 	log "Setting up ${APP}"
 	run_in_image "${APPS}/${APP}.sh"
 done
+for APP in ${CHOSEN_APPS}; do
+	[ ! -f "${APPS}/${APP}.password.sh" ] || run_in_image "${APPS}/${APP}.password.sh"
+done
 
 # Docker apps, from builder/apps and customize/apps. They are downloaded when the Pi first starts.
 if [ -d "${ROOTFS_DIR}/opt/compose" ]; then

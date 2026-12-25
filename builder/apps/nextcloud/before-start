@@ -1,0 +1,3 @@
+# Runs on the Pi before the containers start. Every Pi makes its own password for the
+# database, also when many people use the same image.
+grep -q ^DATABASE_PASSWORD= .env || echo "DATABASE_PASSWORD=$(openssl rand -hex 32)" >> .env

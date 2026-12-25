@@ -151,8 +151,9 @@ class SettingsTest(StudioTest):
         self.assertEqual(list(self.json("POST", "/api/check", posted)["problems"]), ["FIRST_USER_NAME", "SPLASH", "KIOSK_URL"])
 
     def test_apps_in_docker_need_room_on_the_card(self):
-        megabytes = [self.json("POST", "/api/check", {"values": {"APPS": apps}})["megabytes"] for apps in ("docker", "docker homeassistant")]
+        megabytes = [self.json("POST", "/api/check", {"values": {"APPS": apps}})["megabytes"] for apps in ("docker", "docker homeassistant", "docker nextcloud")]
         self.assertGreater(megabytes[1], megabytes[0] + 1000)
+        self.assertGreater(megabytes[2], megabytes[1] + 1000)
 
     def test_summary_tells_when_the_wifi_has_no_password(self):
         for password, network in (("wifi-secret", "Wi-Fi “Home”"), ("", "Wi-Fi “Home”, without a password")):
