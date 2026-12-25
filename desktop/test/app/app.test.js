@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { open, until } from "./open.js";
@@ -33,6 +34,27 @@ test("stopped, no permission and too old", async (t) => {
     await it.title(title);
     await it.picture(mode);
   }
+});
+
+test("says what to do when permission can't be given from here", async (t) => {
+  const it = await open(t, { mode: "denied" });
+  await it.title("Your account may not use Docker yet");
+  await writeFile(path.join(it.home, "bin with space/pkexec"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+  await it.start.locator("#button").click();
+  await it.start.locator("#steps", { hasText: "sudo usermod -aG docker" }).waitFor();
+  await it.picture("denied-again");
+});
+
+test("a screen that waits doesn't change, so a screen reader stays quiet", async (t) => {
+  const it = await open(t, { mode: "stopped" });
+  await it.title("Docker isn't running");
+  await it.start.evaluate(() => {
+    globalThis.changes = 0;
+    new MutationObserver((all) => { changes += all.length; }).observe(document.getElementById("start"), { subtree: true, childList: true, characterData: true });
+  });
+  const asked = (await it.calls()).length;
+  await until(async () => (await it.calls()).length >= asked + 3, "it asks docker again");
+  assert.equal(await it.start.evaluate(() => globalThis.changes), 0);
 });
 
 test("dark mode", async (t) => {
@@ -82,7 +104,7 @@ test("shows Studio in the window, and closes it properly", async (t) => {
   await until(() => page.url().endsWith("/other"));
 
   await it.app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].setBounds({ x: 20, y: 30, width: 900, height: 640 }); });
-  await it.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await it.close();
   await it.closed();
   assert.ok((await it.calls()).some((call) => call.endsWith("stop studio")));
   assert.equal(it.running(), false);
@@ -100,11 +122,31 @@ test("asks before settings that aren't saved are lost", async (t) => {
   await page.fill("#name", "a change");
   await page.click("h1");
   await it.answer(1, 0);
-  await it.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await it.close();
   await until(async () => (await it.asked()).length === 1);
   assert.equal(await page.inputValue("#name"), "a change");
-  await it.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await it.close();
   await it.closed();
+});
+
+test("settings that aren't saved are still there when Docker comes back", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  const page = await it.studio();
+  await page.fill("#name", "a change");
+  await page.click("h1");
+  await it.answer(1, 0);
+  await it.mode("stopped");
+  await it.stopStudio();
+  await it.title("Docker isn't running");
+  await it.close();
+  await until(async () => (await it.asked()).length === 1, "it asks before it closes");
+  await it.mode("ready");
+  assert.equal(await it.studio(), page);
+  await until(() => it.menu("free-space"));
+  assert.equal(await page.inputValue("#name"), "a change");
+  await it.close();
+  await it.closed();
+  assert.equal(it.running(), false);
 });
 
 test("uses another port when the first one is taken", async (t) => {
@@ -116,9 +158,8 @@ test("uses another port when the first one is taken", async (t) => {
 test("a build goes on in the background, keeps the computer awake and ends with a message", async (t) => {
   const it = await open(t, { mode: "ready" });
   await it.studio();
-  await it.app.evaluate(({ Notification, powerSaveBlocker }) => {
-    globalThis.told = [];
-    Notification.prototype.show = function () { globalThis.told.push(this.title); };
+  await it.told();
+  await it.app.evaluate(({ powerSaveBlocker }) => {
     globalThis.awake = 0;
     const { start, stop } = powerSaveBlocker;
     powerSaveBlocker.start = (kind) => { globalThis.awake++; return start.call(powerSaveBlocker, kind); };
@@ -128,21 +169,21 @@ test("a build goes on in the background, keeps the computer awake and ends with 
   it.says({ type: "started" });
   await awake(1);
   await it.answer(2, 0);
-  const close = () => it.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
-  await close(); // Cancel
+  await it.close(); // Cancel
   await until(async () => (await it.asked()).length === 1);
   assert.equal(await it.window("isVisible"), true);
-  await close(); // Keep building
+  await it.close(); // Keep building
   await until(async () => !await it.window("isVisible"));
   assert.equal(it.running(), true);
 
   it.says({ type: "done", image: "my-pi.img.xz" });
   await awake(0);
-  assert.deepEqual(await until(async () => { const told = await it.app.evaluate(() => globalThis.told); return told.length && told; }), ["Your image is ready"]);
+  assert.deepEqual(await until(async () => { const told = await it.told(); return told.length && told; }), ["Your image is ready"]);
   await it.app.evaluate(({ app }) => { app.emit("second-instance"); });
   await until(() => it.window("isVisible"));
   await it.start.locator("#done", { hasText: "my-pi.img.xz" }).waitFor();
   await it.picture("done");
+  assert.deepEqual([await it.menu("show-image"), await it.menu("open-imager")], [true, true]);
   await it.act("show-image");
   await until(async () => (await it.asked()).at(-1) === "The image isn't there any more");
   await mkdir(path.join(it.folder, "output"), { recursive: true });
@@ -153,6 +194,7 @@ test("a build goes on in the background, keeps the computer awake and ends with 
   await until(async () => (await it.links()).at(-1) === "https://www.raspberrypi.com/software/");
   await it.start.locator("#close").click();
   await it.start.locator("#done").waitFor({ state: "hidden" });
+  assert.equal(await it.menu("show-image"), false);
 });
 
 test("stopping the build closes the app", async (t) => {
@@ -161,10 +203,39 @@ test("stopping the build closes the app", async (t) => {
   it.says({ type: "started" });
   await it.answer(1);
   await until(async () => {
-    await it.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()).catch(() => {});
+    await it.close().catch(() => {});
     return (await it.asked().catch(() => ["closed"])).length;
   });
   await it.closed();
+  assert.equal(it.running(), false);
+});
+
+test("stopping the build also asks before settings that aren't saved are lost", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  const page = await it.studio();
+  await page.fill("#name", "a change");
+  await page.click("h1");
+  it.says({ type: "started" });
+  await until(async () => !await it.menu("free-space"));
+  await it.answer(1, 1);
+  await it.close();
+  await until(async () => (await it.asked()).length === 2);
+  assert.deepEqual(await it.asked(), ["Your image is still being built", "Close without saving?"]);
+  assert.equal(it.running(), true);
+});
+
+test("an AppImage that is opened again while it closes, comes back", async (t) => {
+  const it = await open(t, { mode: "ready", env: { APPIMAGE: path.join(tmpdir(), `again-${process.pid}`) } });
+  await it.studio();
+  const program = await it.app.evaluate(() => process.env.APPIMAGE);
+  t.after(() => rm(program, { force: true }));
+  await writeFile(program, `#!/bin/sh\necho "$@" > "${it.file("again")}"\n`, { mode: 0o755 });
+  await it.mode("slow");
+  await it.close();
+  await until(async () => !await it.window("isVisible"));
+  await it.app.evaluate(({ app }) => { app.emit("second-instance"); });
+  await it.closed();
+  await until(() => existsSync(it.file("again")));
   assert.equal(it.running(), false);
 });
 
@@ -182,14 +253,20 @@ test("goes on with a build after a crash", async (t) => {
   await next.start.locator("#done", { hasText: "my-pi.img.xz" }).waitFor();
 });
 
-test("Docker stops during a build", async (t) => {
+test("Docker stops during a build, while the window is closed", async (t) => {
   const it = await open(t, { mode: "ready" });
   await it.studio();
+  await it.told();
   it.says({ type: "started" });
-  await until(async () => (await it.app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("free-space").enabled)) === false);
+  await until(async () => !await it.menu("free-space"));
+  await it.answer(0);
+  await it.close(); // Keep building
+  await until(async () => !await it.window("isVisible"));
   await it.mode("stopped");
   await it.stopStudio();
   await until(async () => (await it.start.locator("#text").textContent()).includes("while your image was being built"));
+  assert.deepEqual(await it.told(), ["Your image wasn't finished"]);
+  await it.app.evaluate(({ app }) => { app.emit("second-instance"); });
   await it.picture("interrupted");
 });
 
@@ -203,9 +280,26 @@ test("another project folder, and freeing up disk space", async (t) => {
   await it.act("choose-folder");
   await until(() => existsSync(path.join(other, "Pi Image Studio/customize")));
   await until(async () => (await it.calls()).filter((call) => call.includes(" up ")).length === 2);
-  await until(() => it.app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("free-space").enabled));
+  await until(() => it.menu("free-space"));
   await it.answer(0);
   await it.act("free-space");
   await until(async () => (await it.calls()).some((call) => call.endsWith("down --volumes")));
   await until(async () => (await it.calls()).filter((call) => call.includes(" up ")).length === 3);
+});
+
+test("another project folder, and right after that another one", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  await it.studio();
+  await it.mode("slow");
+  const choose = async (name) => {
+    await mkdir(path.join(it.home, name));
+    await it.app.evaluate(({ dialog }, chosen) => { dialog.showOpenDialog = async () => ({ filePaths: [chosen] }); }, path.join(it.home, name));
+    await it.act("choose-folder");
+  };
+  const starts = async () => (await it.calls()).filter((call) => / up |has started/.test(call)).map((call) => /--project-directory .*?(\w+) --progress/.exec(call)?.[1] ?? call);
+  await choose("one");
+  await until(async () => (await starts()).length === 3);
+  await choose("two");
+  await it.studio();
+  assert.deepEqual((await starts()).slice(2), ["one", "the container has started", "two", "the container has started"], "two at once get in each other's way");
 });

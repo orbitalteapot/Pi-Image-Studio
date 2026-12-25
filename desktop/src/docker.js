@@ -108,12 +108,14 @@ export function isOlder(version, than) {
 /** "ready", or the name of a screen in messages.js. */
 export async function diagnose(docker, on = computer(), start = run) {
   if (!docker) return "missing";
+  if (on.platform === "linux" && docker.startsWith("/snap/")) return "snap"; // It can't read our files
   const answer = await start(docker, ["version", "--format", "{{json .}}"]);
   if (/podman/i.test(answer.out + answer.err)) return "podman";
   let server;
   try { server = JSON.parse(answer.out).Server; } catch { /* It says what is wrong on the other stream */ }
   if (!server) {
-    if (/permission denied|access is denied/i.test(answer.err)) return "denied";
+    // On a Mac it only means that Docker was last used by another person
+    if (on.platform !== "darwin" && /permission denied|access is denied/i.test(answer.err)) return "denied";
     return on.platform === "win32" ? windowsProblem(start) : "stopped";
   }
   if (server.Os === "windows") return "windowsContainers";

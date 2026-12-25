@@ -15,9 +15,16 @@ for (const [id, count] of [["pins", 40], ["busy", 10]]) {
 for (const id of ["button", "second"]) $(id).addEventListener("click", () => app.act(actions[id]));
 for (const [id, action] of [["change", "choose-folder"], ["show", "show-image"], ["imager", "open-imager"], ["close", "hide-bar"]]) $(id).addEventListener("click", () => app.act(action));
 
+// Only what is different changes. Otherwise a screen reader says it again and again, and selected text doesn't stay selected
 function put(id, text) {
-  $(id).textContent = text ?? "";
+  if ($(id).textContent !== (text ?? "")) $(id).textContent = text ?? "";
   $(id).hidden = !text;
+}
+
+function list(id, items) {
+  const old = [...$(id).children];
+  if (old.length === items.length && items.every(([text, state], i) => old[i].textContent === text && old[i].className === state)) return;
+  $(id).replaceChildren(...items.map(([textContent, className]) => Object.assign(document.createElement("li"), { textContent, className })));
 }
 
 function showScreen({ name, title, text, button, second, steps, note, busy, progress, log, open, folder }) {
@@ -30,10 +37,10 @@ function showScreen({ name, title, text, button, second, steps, note, busy, prog
   $("buttons").hidden = !button && !second;
   $("busy").hidden = !busy;
   $("steps").hidden = !steps;
-  $("steps").replaceChildren(...(steps ?? []).map((step) => Object.assign(document.createElement("li"), { textContent: step })));
+  list("steps", (steps ?? []).map((step) => [step, ""]));
   $("details").hidden = !log;
   if (name !== shown) $("details").open = Boolean(open);
-  $("folder").textContent = folder;
+  put("folder", folder);
   $("progress").hidden = !progress;
   if (progress) showProgress(progress);
   // Someone who uses the keyboard can press Enter right away
@@ -46,7 +53,7 @@ function showProgress({ done, steps }) {
   $("percent").replaceChildren(String(percent), Object.assign(document.createElement("small"), { textContent: "%" }));
   $("pins").setAttribute("aria-valuenow", percent);
   pins.forEach((pin, i) => { pin.className = i < lit ? "lit" : i === lit ? "next" : ""; });
-  $("parts").replaceChildren(...steps.map(({ label, state }) => Object.assign(document.createElement("li"), { textContent: label, className: state })));
+  list("parts", steps.map(({ label, state }) => [label, state]));
 }
 
 app.onShow(({ screen, bar }) => {
@@ -54,8 +61,8 @@ app.onShow(({ screen, bar }) => {
   $("done").hidden = !bar;
   if (screen) showScreen(screen);
   if (bar) {
-    $("image").textContent = bar.image;
-    $("imager").textContent = bar.imager ? "Open Raspberry Pi Imager" : "Get Raspberry Pi Imager";
+    put("image", bar.image);
+    put("imager", bar.imager ? "Open Raspberry Pi Imager" : "Get Raspberry Pi Imager");
   }
 });
 

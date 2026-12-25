@@ -11,7 +11,7 @@ import { defaultFolder, prepareFolder, projectIn } from "./folder.js";
 import { DOWNLOAD, findImager, openImager } from "./imager.js";
 import { contextMenu, setMenu } from "./menu.js";
 import { distroFrom, dockerPage, screen } from "./messages.js";
-import { answers, freePort, listen, Progress, reason, Studio, versionOf } from "./studio.js";
+import { answers, freePort, isFree, listen, Progress, reason, Studio, versionOf } from "./studio.js";
 
 const HERE = path.join(import.meta.dirname, "..");
 const FILES = app.isPackaged ? path.join(process.resourcesPath, "project") : process.env.PI_STUDIO_PROJECT ?? path.join(HERE, "..");
@@ -23,10 +23,12 @@ const WEBSITE = "https://github.com/orbitalteapot/youtube-pi-image-gen";
 const saved = path.join(app.getPath("userData"), "state.json");
 let memory = {}; // The folder and the place of the window
 let win, view, tray, studio, follower;
+let kept = null; // Studio's page while Docker is gone: {page, port, folder}. It may have settings that aren't saved
 let folder; // Of the Studio that is open now
 let now = { name: "looking" }; // The start screen. Not shown while there is a view
 let port = 0, building = false, image = null; // The file name of an image that is ready
-let attempt = new AbortController(), startedDocker = 0, startFailed = false;
+let attempt = new AbortController(), starting = null; // The command that starts the container
+let startedDocker = 0, startFailed = false, refused = ""; // The account that couldn't be added to the docker group
 let used = false; // There may be a container to stop
 let quitting = false, asking = false, startAgain = false;
 let blocker = null, notification;
@@ -43,7 +45,9 @@ function render() {
     screen: view ? null : { ...screen(now.name, { ...system, ...now }), folder: folder.replace(homedir(), "~"), progress: now.progress },
     bar: view && image ? { image, imager: Boolean(findImager()) } : null,
   });
-  Menu.getApplicationMenu().getMenuItemById("free-space").enabled = Boolean(view) && !building;
+  const menu = Menu.getApplicationMenu();
+  menu.getMenuItemById("free-space").enabled = Boolean(view) && !building;
+  for (const id of ["show-image", "open-imager"]) menu.getMenuItemById(id).enabled = Boolean(view && image);
   if (!view) win.setTitle("Pi Image Studio");
 }
 
@@ -89,13 +93,15 @@ async function begin(more = {}) {
     }
     if (state === "denied" && await switchGroup()) return;
     if (startedDocker && ["stopped", "noWsl", "noVirtualisation"].includes(state)) show("starting", { slow: Date.now() - startedDocker > 180_000 });
-    else show(state, { startFailed, ...more });
+    else show(state, { startFailed, refused, ...more });
     await sleep(2000);
     if (signal.aborted) return;
   }
 }
 
 async function open(docker, signal) {
+  await starting; // Of the attempt before
+  if (signal.aborted) return;
   studio = new Studio(docker, FILES, CHANGES);
   const before = await studio.running();
   if (signal.aborted) return;
@@ -122,11 +128,14 @@ async function open(docker, signal) {
   try { await prepareFolder(folder, FILES); } catch (error) { return show(error.code === "ENOSPC" ? "diskFull" : "noFolder"); }
   if (signal.aborted) return;
 
+  const last = before?.port ?? (kept && await isFree(kept.port) ? kept.port : 0); // A page only works with its own port
   const taken = [];
   for (let result; result?.code !== 0;) {
-    port = (!taken.length && before?.port) || await freePort(taken);
+    port = (!taken.length && last) || await freePort(taken);
+    if (signal.aborted) return;
     used = true;
-    result = await studio.start({ folder, port, signal, onLine: log });
+    starting = studio.start({ folder, port, onLine: log }); // Never stopped halfway, because that can leave two containers that both don't run
+    result = await starting;
     if (signal.aborted) return;
     if (result.code === 0) break;
     if (reason(result.out + result.err) !== "port" || taken.length === 3) return fail(result.out + result.err);
@@ -150,6 +159,8 @@ async function fail(output) {
 function enter(at, signal) {
   if (signal.aborted) return;
   port = at;
+  if (kept?.port === port && kept.folder === folder && !kept.page.broken) return showStudio(kept.page);
+  removeView();
   const origin = `http://127.0.0.1:${port}`;
   const page = new WebContentsView({ webPreferences: { partition: "persist:studio", spellcheck: false, sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const { webContents } = page;
@@ -162,29 +173,37 @@ function enter(at, signal) {
     win.setProgressBar(percent && building ? percent / 100 : -1);
   });
   webContents.on("will-prevent-unload", (event) => {
+    if (!win.isVisible()) showWindow();
     const leave = dialog.showMessageBoxSync(win, {
       type: "question", title: "Pi Image Studio", message: "Close without saving?", detail: "You changed settings and didn't save them.",
       buttons: ["Close without saving", "Go back"], defaultId: 1, cancelId: 1, noLink: true });
     if (leave === 0) event.preventDefault();
     else stay?.();
   });
-  webContents.on("render-process-gone", () => { if (view === page) webContents.reload(); });
+  webContents.on("render-process-gone", () => { if (view === page) webContents.reload(); else page.broken = true; });
+  webContents.on("did-fail-load", (_event, code, _text, _url, isPage) => { if (isPage && code !== -3) page.broken = true; }); // -3: something else was opened instead
   webContents.once("did-finish-load", () => {
     if (signal.aborted || quitting) return webContents.close();
-    view = page;
-    win.contentView.addChildView(view);
-    place();
-    webContents.focus();
-    render();
-    follow();
+    showStudio(page);
   });
   webContents.loadURL(`${origin}/`).catch(() => { if (!signal.aborted) fail(""); });
+}
+
+function showStudio(page) {
+  view = page;
+  kept = null;
+  win.contentView.addChildView(view);
+  place();
+  view.webContents.focus();
+  win.setTitle(view.webContents.getTitle());
+  render();
+  follow();
 }
 
 /** False if someone wants to go back to settings that aren't saved yet. */
 let stay;
 async function closePage() {
-  const page = view;
+  const page = view ?? kept?.page;
   if (!page) return true;
   const closed = await new Promise((resolve) => {
     stay = () => resolve(false);
@@ -196,12 +215,19 @@ async function closePage() {
 }
 
 function removeView() {
+  hideView();
+  const page = kept?.page;
+  kept = null;
+  if (page?.webContents && !page.webContents.isDestroyed()) page.webContents.close();
+}
+
+/** The page stays as it is, for when Studio is back. */
+function hideView() {
   follower?.();
   if (!view) return;
-  const page = view;
+  kept = { page: view, port, folder };
   view = null;
-  win.contentView.removeChildView(page);
-  if (page.webContents && !page.webContents.isDestroyed()) page.webContents.close();
+  win.contentView.removeChildView(kept.page);
   win.setProgressBar(-1);
 }
 
@@ -260,7 +286,11 @@ function setBuilding(yes) {
 
 function tell(type) {
   if (win.isFocused()) return;
-  notification = new Notification(type === "done" ? { title: "Your image is ready", body: image } : { title: "The build didn't work", body: "Open Pi Image Studio to see what happened." });
+  notification = new Notification({
+    done: { title: "Your image is ready", body: image },
+    failed: { title: "The build didn't work", body: "Open Pi Image Studio to see what happened." },
+    lost: { title: "Your image wasn't finished", body: "Docker stopped. Open Pi Image Studio to build it again." },
+  }[type]);
   notification.on("click", showWindow);
   notification.show();
 }
@@ -268,7 +298,8 @@ function tell(type) {
 /** Studio doesn't answer any more: Docker or the container has stopped. */
 async function lost() {
   const wasBuilding = building;
-  removeView();
+  hideView();
+  if (wasBuilding) tell("lost");
   const state = await diagnose(findDocker());
   if (view || quitting) return;
   if (state === "ready") show("closed", { wasBuilding });
@@ -293,7 +324,7 @@ async function mayLeave() {
     win.hide();
     updateTray();
   }
-  return response === 1;
+  return response === 1 && closePage();
 }
 
 /** The container gets time to clean up. Meanwhile there is nothing left to look at. */
@@ -303,9 +334,21 @@ async function quit() {
   removeView();
   win.hide();
   tray?.destroy();
+  await Promise.race([starting, sleep(60_000)]);
   if (used) await studio.stop();
-  if (startAgain) app.relaunch();
+  if (startAgain) restart();
   app.quit();
+}
+
+function restart() {
+  if (process.env.APPIMAGE) startProgram(process.env.APPIMAGE, process.argv.slice(1)); // What app.relaunch() starts is inside the AppImage, which is closed by then
+  else app.relaunch();
+}
+
+/** Starts this app again. Not with app.relaunch(), because what that starts can't get new permissions. */
+function startProgram(file, args, more = {}) {
+  app.releaseSingleInstanceLock();
+  spawn(file, args, { env: { ...environment(), ...more }, detached: true, stdio: "ignore" }).on("error", () => {}).unref();
 }
 
 /** A Mac has the Dock. On other systems this is the way back to a window that was closed during a build. */
@@ -335,7 +378,7 @@ const actions = {
   again: () => begin(),
   "get-docker": () => openLink(dockerPage({ platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, distro: distro() }).url),
   "show-virtualisation": () => openLink("https://support.microsoft.com/windows/enable-virtualization-on-windows-c5578302-6e43-4b4c-a449-8ced115f58e1"),
-  help: () => openLink(`${WEBSITE}#readme`),
+  help: () => openLink(`${WEBSITE}#the-app-no-terminal-needed`),
   report: () => openLink(`${WEBSITE}/issues`),
 
   async "start-docker"() {
@@ -344,7 +387,10 @@ const actions = {
     if (await startDocker(findDocker())) return;
     [startedDocker, startFailed] = [0, true];
   },
-  async "allow-docker"() { await allowDocker(userInfo().username); },
+  async "allow-docker"() {
+    const { username } = userInfo();
+    refused = await allowDocker(username) ? "" : username;
+  },
   async "install-wsl"() {
     if (await installWsl()) await message({ message: "Now restart your computer", detail: "Then open Pi Image Studio again." });
   },
@@ -401,9 +447,7 @@ async function switchGroup() {
   const groups = (await run("id", ["--name", "--groups", userInfo().username])).out.trim().split(/\s+/);
   if (!groups.includes("docker")) return false;
   const command = [process.env.APPIMAGE ?? process.execPath, ...process.argv.slice(1)].map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
-  app.releaseSingleInstanceLock();
-  // Not with app.relaunch(), because what that starts can't get new permissions
-  spawn("/usr/bin/sg", ["docker", "-c", command], { env: { ...environment(), PI_STUDIO_GROUP: "1" }, detached: true, stdio: "ignore" }).unref(); // Only once
+  startProgram("/usr/bin/sg", ["docker", "-c", command], { PI_STUDIO_GROUP: "1" }); // Only once
   app.exit();
   return true;
 }

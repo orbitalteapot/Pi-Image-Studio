@@ -1,6 +1,6 @@
 // The menu with your setups: switch, start a new one, rename and delete.
 
-import { $, api, h, icon, markCurrent, toast } from "./tools.js";
+import { $, api, h, icon, inApp, markCurrent, toast } from "./tools.js";
 
 let data, page;
 
@@ -65,7 +65,7 @@ export function problem(error) {
   if (document.querySelector("dialog[open]")) return; // It already asks
   const mine = data.setup, other = error.elsewhere;
   if (other) {
-    ask(`“${other}” is open now`, `You switched in another tab or in the terminal. This page still shows “${mine}”${page.unsaved() ? ", and your changes here aren't saved" : ""}.`,
+    ask(`“${other}” is open now`, `You switched ${inApp ? "in your browser" : "in another tab or in the terminal"}. This page still shows “${mine}”${page.unsaved() ? ", and your changes here aren't saved" : ""}.`,
       [`Show “${other}”`, () => reload()],
       [`Go back to “${mine}”`, async () => {
         api.setup = other;
@@ -73,7 +73,7 @@ export function problem(error) {
         toast(`You're using “${mine}” again.`);
       }]);
   } else if ("version" in error) {
-    ask("Your settings were changed somewhere else", "In another tab, in the terminal or in config.env. If you save this page, those changes are lost.",
+    ask("Your settings were changed somewhere else", `${inApp ? "In your browser" : "In another tab, in the terminal"} or in config.env. If you save this page, those changes are lost.`,
       ["Show the changed settings", () => reload()],
       ["Save what is on this page", () => { data.version = error.version; return page.save(); }]);
   } else toast(error.message);

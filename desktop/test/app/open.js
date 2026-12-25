@@ -19,7 +19,7 @@ export async function until(check, what = check, seconds = 15) {
 }
 
 /** mode is what the pretended docker does. Without a mode there is no docker. */
-export async function open(t, { mode, home, dark = false } = {}) {
+export async function open(t, { mode, home, dark = false, env = {} } = {}) {
   const again = home;
   home ??= await mkdtemp(path.join(tmpdir(), "studio é "));
   const fake = path.join(home, ".fake"), docker = path.join(home, "bin with space", "docker");
@@ -45,7 +45,8 @@ export async function open(t, { mode, home, dark = false } = {}) {
   self.app = await _electron.launch({
     colorScheme: dark ? "dark" : "light",
     args: [DESKTOP, ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
-    env: { ...outside, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), FAKE: fake, PI_STUDIO_DOCKER: docker, PI_STUDIO_PORT: "8180" },
+    env: { ...outside, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), FAKE: fake, PI_STUDIO_DOCKER: docker, PI_STUDIO_PORT: "8180",
+      PATH: `${path.dirname(docker)}:${outside.PATH}`, PI_STUDIO_GROUP: "1", ...env }, // On GitHub, the account is in the docker group
   });
   self.start = await self.app.firstWindow();
   self.title = (text) => self.start.locator("#title", { hasText: text }).waitFor({ timeout: 20_000 });
@@ -65,6 +66,16 @@ export async function open(t, { mode, home, dark = false } = {}) {
     shell.openPath = async (place) => { globalThis.links.push(place); };
     shell.showItemInFolder = (place) => { globalThis.links.push(place); };
   }, buttons);
+  /** The titles of the system's notifications. */
+  self.told = () => self.app.evaluate(({ Notification }) => {
+    if (!globalThis.told) {
+      globalThis.told = [];
+      Notification.prototype.show = function () { globalThis.told.push(this.title); };
+    }
+    return globalThis.told;
+  });
+  self.close = () => self.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  self.menu = (id) => self.app.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).enabled, id);
   self.asked = () => self.app.evaluate(() => globalThis.asked);
   self.links = () => self.app.evaluate(() => globalThis.links);
   self.act = (name) => self.start.evaluate((name) => window.app.act(name), name);

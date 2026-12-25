@@ -91,6 +91,7 @@ test("every screen is complete on every system", () => {
     assert.ok(button || busy || progress !== undefined || log, `${name} leaves someone without anything to do`);
     assert.doesNotMatch(title + text, /undefined|—/);
   }
+  assert.match(screen("denied", { platform: "linux", refused: "zoë" }).steps.join(), /docker zoë,/);
 });
 
 test("opens the right download page", () => {

@@ -2,10 +2,17 @@
 # Nothing is published. Without the secrets below, the apps aren't signed.
 name: Desktop app
 
+# Minutes on Windows and macOS are expensive, so a change in the files that the app only takes along
+# (such as Studio itself) is tested on Linux.
 on:
   workflow_dispatch:
+    inputs:
+      system:
+        description: Make the installers for
+        type: choice
+        options: [all, ubuntu-latest, windows-latest, macos-latest]
   pull_request:
-    paths: [desktop/**, .github/workflows/desktop.yml]
+    paths: [desktop/**, builder/**, customize/**, Dockerfile, .dockerignore, compose.yaml, config.example.env, .github/workflows/desktop.yml]
 
 permissions:
   contents: read
@@ -21,9 +28,27 @@ defaults:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    outputs:
+      systems: ${{ steps.systems.outputs.systems }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # Of a pull request, HEAD^1 is what it was before
+
+      - name: Choose the systems
+        id: systems
+        env:
+          SYSTEM: ${{ inputs.system || 'all' }}
+        run: |
+          systems='["ubuntu-latest", "windows-latest", "macos-latest"]'
+          if [ "$SYSTEM" != all ]; then
+            systems="[\"$SYSTEM\"]"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- . ../.github/workflows/desktop.yml; then
+            systems='["ubuntu-latest"]'
+          fi
+          echo "systems=$systems" | tee -a "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -40,9 +65,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.test.outputs.systems) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -63,32 +88,7 @@ jobs:
           WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
 
-      # Installs the app like a visitor would, and looks at its first screen
-      - name: Start the app on Linux
-        if: runner.os == 'Linux'
-        run: |
-          export APPIMAGE_EXTRACT_AND_RUN=1 # Works without FUSE
-          xvfb-run --auto-servernum node test/smoke.js "$PWD/dist/Pi-Image-Studio-Linux-x86_64.AppImage"
-          sudo apt-get update --quiet && sudo apt-get install --yes --quiet ./dist/Pi-Image-Studio-Linux-amd64.deb
-          xvfb-run --auto-servernum node test/smoke.js /usr/bin/pi-image-studio
-
-      - name: Start the app on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Start-Process -Wait dist\Pi-Image-Studio-Windows.exe /S
-          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Pi Image Studio.exe" | Select-Object -First 1
-          node test/smoke.js $app.FullName
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
-      - name: Start the app on macOS
-        if: runner.os == 'macOS'
-        run: |
-          hdiutil attach -nobrowse -mountpoint /tmp/studio dist/Pi-Image-Studio-Mac.dmg
-          cp -R "/tmp/studio/Pi Image Studio.app" /Applications/
-          codesign --verify --deep --strict "/Applications/Pi Image Studio.app"
-          node test/smoke.js "/Applications/Pi Image Studio.app/Contents/MacOS/Pi Image Studio"
-
+      # Before the app is tried, so that you can look at it when something is wrong
       - uses: actions/upload-artifact@v7
         with:
           name: Pi Image Studio for ${{ runner.os }}
@@ -99,3 +99,43 @@ jobs:
             desktop/dist/Pi-Image-Studio-*.deb
           compression-level: 0
           if-no-files-found: error
+          retention-days: 7 # They are large, and a private repository has little room
+
+      # Installs the app like a visitor would, and looks at its first screen. Then with the Docker
+      # of the computer: on Linux that opens Studio, and on Windows it only runs Windows containers
+      - name: Start the app on Linux
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          export APPIMAGE_EXTRACT_AND_RUN=1 # Works without FUSE
+          xvfb-run --auto-servernum node test/smoke.js "$PWD/dist/Pi-Image-Studio-Linux-x86_64.AppImage"
+          sudo apt-get update --quiet && sudo apt-get install --yes --quiet ./dist/Pi-Image-Studio-Linux-amd64.deb
+          xvfb-run --auto-servernum node test/smoke.js /usr/bin/pi-image-studio
+          xvfb-run --auto-servernum node test/smoke.js /usr/bin/pi-image-studio docker
+
+      - name: Start the app on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 10 # Also when the installer asks something that nobody sees
+        shell: pwsh
+        run: |
+          $installer = Start-Process -PassThru -Wait dist\Pi-Image-Studio-Windows.exe /S
+          if ($installer.ExitCode) { throw "The installer stopped with code $($installer.ExitCode)" }
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Pi Image Studio.exe" | Select-Object -First 1
+          if (!$app) { throw "The app isn't installed" }
+          node test/smoke.js $app.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node test/smoke.js $app.FullName docker
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Start the app on macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          mkdir "$RUNNER_TEMP/studio"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/studio" dist/Pi-Image-Studio-Mac.dmg
+          cp -R "$RUNNER_TEMP/studio/Pi Image Studio.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/studio" -force
+          app="/Applications/Pi Image Studio.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/Pi Image Studio" -verify_arch x86_64 arm64
+          node test/smoke.js "$app/Contents/MacOS/Pi Image Studio"
