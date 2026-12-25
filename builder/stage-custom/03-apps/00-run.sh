@@ -9,9 +9,9 @@ if [ -f "${PREPARED_DIR}/password" ]; then
 	install -m 600 "${PREPARED_DIR}/password" "${SHARED}/password"
 fi
 for APP in ${CHOSEN_APPS}; do
-	[ -f "${APPS}/${APP}.sh" ] || continue
 	log "Setting up ${APP}"
-	run_in_image "${APPS}/${APP}.sh"
+	[ ! -f "${APPS}/${APP}.sh" ] || run_in_image "${APPS}/${APP}.sh"
+	[ ! -f "${APPS}/${APP}.password.sh" ] || run_in_image "${APPS}/${APP}.password.sh"
 done
 
 # Docker apps, from builder/apps and customize/apps. They are downloaded when the Pi first starts.

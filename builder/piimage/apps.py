@@ -1,7 +1,8 @@
 """The apps you can tick, and the presets.
 
 An app is a list of packages, and optionally builder/apps/<key>.sh, which runs in the
-image after the packages are installed. Apps that aren't in the Raspberry Pi or Debian
+image after the packages are installed. What needs the login password is in
+builder/apps/<key>.password.sh, which runs after that. Apps that aren't in the Raspberry Pi or Debian
 archives run in Docker from builder/apps/<key>/compose.yaml instead. Docker downloads
 those the first time the Pi starts.
 """
@@ -20,7 +21,7 @@ class App:
     desktop: bool = False  # Needs the desktop
     only_64bit: bool = False
     container: bool = False  # Runs in Docker
-    password: bool = False  # Its script needs the login password, to use the same one
+    password: bool = False  # Uses the login password: has a <key>.password.sh
     ports: tuple[str, ...] = ()  # Opened in the firewall
     # How to open it. {host} and {user} are filled in
     link: str = ""
