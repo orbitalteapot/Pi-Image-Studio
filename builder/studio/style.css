@@ -282,9 +282,9 @@ input[role="switch"]:focus-visible { outline-offset: 2px; }
 .drop .quiet { font-size: 0.88rem; margin-right: 6px; padding: 6px 10px; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1px; margin-top: 16px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.apps legend { float: left; grid-column: 1 / -1; width: 100%; font-weight: 650; padding: 9px 16px; background: var(--sunken); }
-.app { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding: 12px 16px; background: var(--panel); cursor: pointer; }
+.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1px; margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.apps legend { float: left; grid-column: 1 / -1; width: 100%; font-weight: 650; padding: 9px 16px; background: var(--sunken); box-shadow: 0 0 0 1px var(--line); }
+.app { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding: 12px 16px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); cursor: pointer; }
 .app:hover { background: var(--sunken); }
 .app:has(:checked) { background: var(--chosen); }
 .app:has(:focus-visible) { outline: 3px solid var(--ink); outline-offset: -3px; }

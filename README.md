@@ -7,9 +7,37 @@ Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard ne
 
 - **Easy**: choose everything in your browser, with a live preview. You don't need to edit any files.
 - **Always up to date**: every image is built with Raspberry Pi's newest official build tool and up-to-date packages.
-- **Works on Windows, macOS and Linux**: the only thing you need is Docker.
+- **Works on Windows, macOS and Linux**: as an app, or in your browser. The only thing you need is Docker.
 
-[Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Move to a new image](#move-to-a-new-image) · [Share an image](#make-an-image-for-other-people) · [Help](#if-something-goes-wrong)
+[The app](#the-app-no-terminal-needed) · [Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Move to a new image](#move-to-a-new-image) · [Share an image](#make-an-image-for-other-people) · [Help](#if-something-goes-wrong)
+
+## The app: no terminal needed
+
+Download Pi Image Studio for your computer from the [releases page](https://github.com/orbitalteapot/youtube-pi-image-gen/releases) and open it:
+
+| Your computer | File |
+| --- | --- |
+| Windows | `Pi-Image-Studio-Windows.exe` |
+| Mac | `Pi-Image-Studio-Mac.dmg` |
+| Ubuntu, Debian and similar | `Pi-Image-Studio-Linux-amd64.deb` |
+| Other Linux | `Pi-Image-Studio-Linux-x86_64.AppImage` |
+
+The app needs Docker, and helps you to get it. Docker Desktop is free for personal use. The first start takes a few minutes.
+
+Your settings and images are in the folder "Pi Image Studio" in your Documents. On a Mac, or if your Documents are in OneDrive, it is in your home folder. **File > Open your project folder** takes you there.
+
+<details>
+<summary><b>Your computer warns about the app</b></summary>
+
+The app isn't signed, because the certificates for that cost money every year. So your computer doesn't know who made it. Only go on if you downloaded it from the page above.
+
+- **Windows** says "Windows protected your PC". Choose **More info**, then **Run anyway**. If Smart App Control is on, Windows can block the app completely. Then use the terminal, as described below.
+- **Mac**: drag the app to Applications and open it. macOS refuses the first time. Choose **Done**, open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**.
+- **Linux, AppImage**: right-click the file, open its properties and allow it to run as a program. Then open it.
+
+</details>
+
+Would you rather not install an app? Everything also works in your browser:
 
 ## Make an image
 
@@ -195,8 +223,12 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 | [builder/piimage/themes.py](builder/piimage/themes.py) | The boot animations |
 | [builder/piimage/first_start.py](builder/piimage/first_start.py) | Sets up an image for other people, on the Pi itself |
 | [builder/studio](builder/studio) | The web page |
+| [desktop](desktop) | The app around it, made with Electron |
+| [tests/start](tests/start) | Starts a finished image in an emulator, and every Docker app |
 
-Every build uses the newest pi-gen from Raspberry Pi's repository. If a new version ever breaks something, choose **Advanced → Raspberry Pi's build tool → Tested**. That is the version in the [Dockerfile](Dockerfile), and a [weekly check on GitHub](.github/workflows/update-pi-gen.yml) suggests an update when images built with a newer one work.
+Every build uses the newest pi-gen from Raspberry Pi's repository. If a new version ever breaks something, choose **Advanced → Raspberry Pi's build tool → Tested**. That is the version in the [Dockerfile](Dockerfile), and a [weekly check on GitHub](.github/workflows/update-pi-gen.yml) suggests an update when images built with a newer one work: they are started in an emulator, twice.
+
+To make the ready-made images or the installers of the app, start **Ready-made images** or **Desktop app** in the Actions tab. Both can make a draft release, which you check and publish yourself.
 
 To run the tests: `docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests`
 

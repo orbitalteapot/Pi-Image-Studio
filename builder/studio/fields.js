@@ -161,7 +161,7 @@ export function appsField(setting, change, apps) {
   const cards = new Map(apps.map((app) => {
     const box = h("input", { type: "checkbox", onchange: () => change(setting.name, (box.checked ? [...chosen, app.key] : chosen.filter((key) => key !== app.key)).join(" ")) });
     const about = h("small");
-    const size = app.container ? "Downloads at first start" : app.megabytes >= 1000 ? `${(app.megabytes / 1000).toFixed(1)} GB` : `${app.megabytes} MB`;
+    const size = app.container ? "Downloads later" : app.megabytes >= 1000 ? `${(app.megabytes / 1000).toFixed(1)} GB` : `${app.megabytes} MB`;
     return [app.key, { app, box, about, node: h("label", { class: "app" }, box, h("span", {}, h("strong", {}, app.label), about, h("em", {}, size))) }];
   }));
   const groups = Map.groupBy ? Map.groupBy(apps, (app) => app.group) : apps.reduce((all, app) => all.set(app.group, [...(all.get(app.group) ?? []), app]), new Map());

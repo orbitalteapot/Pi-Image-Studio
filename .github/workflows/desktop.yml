@@ -1,5 +1,6 @@
 # Tests the desktop app and makes its installers, which you find at the bottom of the page of a run.
-# Nothing is published. Without the secrets below, the apps aren't signed.
+# It can also put them in a draft release. Look at the draft, and press "Publish release" if it's good.
+# Without the secrets below, the apps aren't signed.
 name: Desktop app
 
 # Minutes on Windows and macOS are expensive, so a change in the files that the app only takes along
@@ -11,6 +12,10 @@ on:
         description: Make the installers for
         type: choice
         options: [all, ubuntu-latest, windows-latest, macos-latest]
+      draft:
+        description: Also make a draft release with the installers
+        type: boolean
+        default: false
   pull_request:
     paths: [desktop/**, builder/**, customize/**, Dockerfile, .dockerignore, compose.yaml, config.example.env, .github/workflows/desktop.yml]
 
@@ -139,3 +144,24 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           lipo "$app/Contents/MacOS/Pi Image Studio" -verify_arch x86_64 arm64
           node test/smoke.js "$app/Contents/MacOS/Pi Image Studio"
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.system == 'all' && inputs.draft
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: desktop/installers
+          merge-multiple: true
+      - run: |
+          version=$(jq -r .version package.json)
+          cd installers
+          sha256sum -- * > SHA256SUMS
+          gh release create "app-$version" --draft --target "$GITHUB_SHA" --title "Pi Image Studio $version" --notes-file ../RELEASE.md ./*
