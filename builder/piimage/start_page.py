@@ -41,7 +41,7 @@ def setup_step(values: Values) -> str:
     return ("<li><h3>Fill in your password and Wi-Fi</h3><ul>"
             "<li>Take the card out of your computer and put it back in.</li>"
             "<li>Open the drive called <b>bootfs</b>. If Windows asks to format a drive, choose <b>Cancel</b>.</li>"
-            f"<li>Open the file {code('pi-setup.txt')} in it, choose a password, and fill in the name and password of your Wi-Fi. Save the file.</li></ul></li>")
+            f"<li>Open the file {code('pi-setup.txt')} in it, choose a password, and fill in your Wi-Fi if you use that. Save the file.</li></ul></li>")
 
 
 def network_help(values: Values) -> str:
@@ -79,7 +79,7 @@ def login_help(values: Values, host: str) -> str:
         parts.append(f"<p>Or open {link('https://connect.raspberrypi.com')} in any browser. "
                      "Your Connect key works once, and only for six hours after you made it, so don't wait too long with the first start.</p>")
     if values["ENABLE_SSH"] == "1" or values["CONNECT_KEY"] or "kodi" not in split_list(values["APPS"]) or desktop:  # You can log in
-        parts.append(f"<p>Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type {code('pi-restore')} there to copy your files and apps.</p>")
+        parts.append(f"<p>Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type {code('pi-restore')} there to copy your files and apps. To make a backup on a USB drive, type {code('pi-backup')}.</p>")
     return "".join(parts)
 
 
@@ -126,7 +126,8 @@ def trouble(values: Values, host: str) -> str:
             f"That is normal when you used the same name for an earlier image. Type {code('ssh-keygen -R ' + host)} once, and log in again.")
     if values["SPLASH"] in THEMES:
         answers["The animation doesn't end"] = (
-            "Connect a keyboard and press Esc to see the messages behind it. To always see them, choose Text as the boot animation and build again.")
+            "Connect a keyboard and press Esc to see the messages behind it."
+            + ("" if values["SHARE_IMAGE"] == "1" else " To always see them, choose Text as the boot animation and build again."))
     return "".join(f"<h3>{escape(question)}</h3><p>{answer}</p>" for question, answer in answers.items())
 
 

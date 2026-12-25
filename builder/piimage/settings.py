@@ -199,7 +199,7 @@ GROUPS: tuple[Group, ...] = (
     )),
     Group("look", "Look and feel", "Make it yours after it has started", (
         switch("WELCOME", "Welcome dashboard", "Shows temperature, memory, disk and address when you log in", "1"),
-        Setting("WELCOME_TEXT", "Welcome text", check=check_text(24), help="In big letters above the dashboard. Empty = the Pi's name", needs=("WELCOME", ("1",))),
+        Setting("WELCOME_TEXT", "Welcome text", check=check_text(24), help="In big letters above the dashboard. Empty = the Pi's name, or Hello in an image for other people", needs=("WELCOME", ("1",))),
         switch("COLOR_PROMPT", "Colourful command line", "A clearer prompt with the folder and git branch", "1"),
         Setting("WALLPAPER", "Desktop background", "choice", "match", needs=DESKTOP, options=(
             ("match", "Match the boot screen", "Made from the same colours"),

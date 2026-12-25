@@ -87,6 +87,10 @@ class Building(ProjectTest):
         self.assertFalse((self.temporary / "prepared").exists())
         self.assertNotIn("secret", (self.project / "output/build.log").read_text() + json.dumps(self.events))
 
+    def test_name_of_an_image_for_other_people(self):
+        self.assertRegex(self.build(SHARE_IMAGE="1", TARGET_HOSTNAME="mypi").name, "^mypi-to-share-lite-")
+        self.assertRegex(self.build(SHARE_IMAGE="1", IMG_NAME="media-centre").name, "^media-centre-lite-")
+
     def test_second_build_is_quicker(self):
         self.build()
         self.build(FIRST_USER_PASS="other", TARGET_HOSTNAME="other", APPS="git")

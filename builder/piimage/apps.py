@@ -54,7 +54,7 @@ APPS: dict[str, App] = {
                      usage="Log in on the Pi, type \"tailscale up\" and open the link it shows. Then install Tailscale on your phone and computer too"),
     "wireguard": App("WireGuard", "Your own VPN, to reach your home network from anywhere", "Server", container=True, password=True, only_64bit=True,
                      ports=("51820/udp", "51821/tcp"), link="http://{host}:51821",
-                     usage="Log in with your username and password. If the password has fewer than 12 characters, type it twice. "
+                     usage="Log in with your username and password. If the password has fewer than 12 characters, repeat it until it has at least 12. "
                            "In your router, forward UDP port 51820 to the Pi"),
     # ---- Smart home ----
     "homeassistant": App("Home Assistant", "Control lights, heating and everything else", "Smart home", container=True, only_64bit=True,

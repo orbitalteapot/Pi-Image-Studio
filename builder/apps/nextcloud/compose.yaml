@@ -17,6 +17,7 @@ services:
       MYSQL_USER: nextcloud
       MYSQL_PASSWORD: ${DATABASE_PASSWORD}
       REDIS_HOST: redis
+      PI_NAME: ${PI_NAME} # For start.sh
       NEXTCLOUD_ADMIN_USER: ${LOGIN_NAME}
       NEXTCLOUD_ADMIN_PASSWORD: ${DATABASE_PASSWORD} # start.sh replaces it with yours
       NEXTCLOUD_TRUSTED_DOMAINS: ${PI_NAME} ${PI_NAME}.* 10.* 172.* 192.168.* 100.* # At home, and with Tailscale

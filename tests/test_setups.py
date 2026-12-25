@@ -4,6 +4,7 @@ import fcntl
 import io
 import os
 import shutil
+import time
 import unittest
 from contextlib import redirect_stdout
 from itertools import count
@@ -284,6 +285,20 @@ class InStudio(test_studio.StudioTest):
         saved = self.json("POST", "/api/save", {"values": {"TARGET_HOSTNAME": "old-tab"}, "version": saved["version"]})
         # A page never has an old password, so another one is no reason to ask
         self.assertEqual(self.json("POST", "/api/save", {"values": {"FIRST_USER_PASS": "another-one"}, "version": saved["version"]})["version"], saved["version"])
+
+    def test_only_shows_the_image_of_this_setup(self):
+        self.json("POST", "/api/build", {})
+        self.json("POST", "/api/stop", {})
+        for _ in range(100):
+            if (state := self.json("GET", "/api/start")["build"]["state"]) == "stopped":
+                break
+            time.sleep(0.1)
+        self.assertEqual(state, "stopped")
+        self.json("POST", "/api/setups/open", {"name": "workshop", "new": True})
+        self.assertEqual(self.json("GET", "/api/start")["build"]["state"], "idle")
+        self.json("POST", "/api/setups/open", {"name": "My Pi"})
+        self.json("POST", "/api/setups/rename", {"name": "My Pi", "to": "Stue"})
+        self.assertEqual(self.json("GET", "/api/start")["build"]["state"], "stopped")
 
     def test_not_while_an_image_is_built(self):
         self.json("POST", "/api/setups/open", {"name": "workshop", "new": True})

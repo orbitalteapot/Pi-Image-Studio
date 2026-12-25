@@ -12,5 +12,8 @@ password_hash = f"pbkdf2_sha256$600000${salt}${base64.b64encode(key).decode()}"
 with sqlite3.connect(database) as db:
     db.execute('CREATE TABLE IF NOT EXISTS "user" ("username" VARCHAR(30) NOT NULL PRIMARY KEY, "password_hash" VARCHAR(120) NOT NULL)')
     if not db.execute('UPDATE "user" SET password_hash = ? WHERE username = ?', (password_hash, user)).rowcount:
-        db.execute('INSERT INTO "user" (username, password_hash) VALUES (?, ?)', (user, password_hash))
+        # Frigate adds this column itself later, and it can't be empty
+        tokens = any(column[1] == "notification_tokens" for column in db.execute('PRAGMA table_info("user")'))
+        db.execute(f'INSERT INTO "user" (username, password_hash{", notification_tokens" if tokens else ""}) VALUES (?, ?{", ?" if tokens else ""})',
+                   (user, password_hash, *(["[]"] if tokens else [])))
 EOF

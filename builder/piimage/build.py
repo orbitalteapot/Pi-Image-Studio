@@ -433,7 +433,9 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
     prepare(values, project, PREPARED)
     choose_stages(pigen, STAGES[kind], base.finished)
 
-    environment = pigen_environment(values, project, f"{values['IMG_NAME'] or values['TARGET_HOSTNAME']}-{kind}-{arch}", pigen, commit)
+    # So you don't share the one with your passwords by mistake
+    name = values["IMG_NAME"] or values["TARGET_HOSTNAME"] + ("-to-share" if values["SHARE_IMAGE"] == "1" else "")
+    environment = pigen_environment(values, project, f"{name}-{kind}-{arch}", pigen, commit)
     last: deque[str] = deque(maxlen=200)
     doing = ""
     try:

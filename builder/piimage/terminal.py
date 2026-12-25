@@ -301,11 +301,12 @@ def show_done(values: Values, event: dict) -> None:
     share = values["SHARE_IMAGE"] == "1"
     if share:
         print("     Then put the card in the computer again, open the drive called bootfs, and")
-        print("     fill in a password and your Wi-Fi in the file pi-setup.txt.")
+        print("     fill in a password, and your Wi-Fi if you use that, in the file pi-setup.txt.")
     print("  3. Put the card in your Pi and turn it on. The first start takes a few minutes.")
     if values["ENABLE_SSH"] == "1":
         print(f"  4. Log in from another computer: {bold('ssh ' + values['FIRST_USER_NAME'] + '@' + values['TARGET_HOSTNAME'] + '.local')}")
-    print("\nYour passwords aren't in the image, so you can share it. What is in your customize folder is in it."
+    print("\nYour passwords aren't in the image, so you can share it. Send START-HERE.html along,\n"
+          "because it has the steps for whoever uses it. What is in your customize folder is in the image too."
           if share else "\nThe image has your passwords in it, so don't share it.")
 
 

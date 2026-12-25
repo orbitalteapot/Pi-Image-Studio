@@ -1,6 +1,14 @@
 #!/bin/sh
 # Runs in the container each time before Nextcloud starts
 set -e
+installed() { grep -qs "'installed' => true" config/config.php; } # Asking Nextcloud itself needs the database, which may still be starting
+
+# The Pi has another name now. When this fails, the database isn't ready, and Docker tries again.
+if installed && ! grep -qF "'$PI_NAME.*'" config/config.php; then
+	php occ config:system:set trusted_domains 1 --value="$PI_NAME"
+	php occ config:system:set trusted_domains 2 --value="$PI_NAME.*"
+fi
+
 [ -f /setup/password.hash ] || exit 0
 # shellcheck disable=SC2016
 sql() { php -r '
@@ -8,7 +16,7 @@ sql() { php -r '
 	$database->prepare($argv[1])->execute(array_slice($argv, 2));' "$@"; }
 
 # The installation was cut short, for example because the power went out. Start again.
-if ! php occ status | grep -q 'installed: true'; then
+if ! installed; then
 	sql 'DROP DATABASE IF EXISTS nextcloud'
 	sql 'CREATE DATABASE nextcloud'
 	rm -f version.php config/config.php

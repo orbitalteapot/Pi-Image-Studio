@@ -68,7 +68,7 @@ Fifteen to choose from, in your own colours and with your own text or logo. You 
 <summary><b>Good to know about some of the apps</b></summary>
 
 - **Tailscale or WireGuard?** With both you can reach your home from anywhere. Tailscale is the easy one: type `tailscale up` on the Pi and open the link. WireGuard needs no account, but you have to forward UDP port 51820 to the Pi in your router, and some internet providers make that impossible.
-- **WireGuard** wants a password of at least 12 characters. If yours is shorter, type it twice in a row, or three times if it has fewer than 6 characters.
+- **WireGuard** wants a password of at least 12 characters. If yours is shorter, repeat it until it has at least 12.
 - **Immich** has no account at first, and whoever makes the first one is in charge. So make yours right away.
 - **Memory**: Nextcloud needs a Pi with 2 GB, Immich and Frigate need 4 GB each. Immich also recognises people and things if the Pi has 8 GB.
 

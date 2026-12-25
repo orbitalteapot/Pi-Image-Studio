@@ -232,6 +232,13 @@ class OnThePi(ProjectTest):
         self.assertFalse((self.pi / first_start.DONE).exists())
         self.assertFalse(first_start.SECRET.exists())
 
+    def test_a_new_password_when_an_app_was_removed(self):
+        self.start("password = x")
+        self.fails = "portainer"
+        self.assertEqual(self.start("password = hunter22"), "")
+        self.assertEqual(self.ran[-3:], ["bash -e portainer.password.sh", "bash -e samba.password.sh", "chpasswd"])
+        self.assertNotIn("hunter22", self.form.read_text("utf-8-sig"))
+
     def test_form_that_is_gone(self):
         self.form.unlink()
         self.assertIn("password is missing", self.start())

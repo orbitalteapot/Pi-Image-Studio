@@ -51,7 +51,7 @@ If something in pi-setup.txt isn't right, the screen says what. It's also in the
 - **SHA256SUMS** lets you check that a download is complete: `sha256sum --check --ignore-missing SHA256SUMS`
 - **{list}** shows these images in Raspberry Pi Imager 2, which then also downloads them for you. Open the file with Imager.
 
-These images are not made by Raspberry Pi. The source code of the programs in them is at [Raspberry Pi](https://github.com/raspberrypi), [Debian](https://www.debian.org) and the makers of the apps.
+These images are not made by Raspberry Pi. The source code of the programs in them is in the package archives of [Raspberry Pi](https://archive.raspberrypi.com/debian/) and [Debian](https://snapshot.debian.org).
 """
 
 

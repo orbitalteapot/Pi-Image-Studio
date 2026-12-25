@@ -289,6 +289,7 @@ class Build:
         self.process: subprocess.Popen | None = None
         self.reader: threading.Thread | None = None
         self.state = "idle"  # idle, running, done, failed, stopped
+        self.setup = ""  # The one that was built
         self.stopping = False
 
     def add(self, event: dict) -> None:
@@ -427,7 +428,7 @@ class Studio:
             "countries": [{"code": code, "name": name} for code, name in settings.country_names().items()],
             "time_zones": settings.time_zones(), "locales": settings.locales(),
             "keyboards": [{"code": code, "name": name} for code, name in settings.keyboards().items()],
-            "custom": self.pictures.present(), "build": {"state": self.build.state},
+            "custom": self.pictures.present(), "build": {"state": self.build.state if self.build.setup == setups.in_use(self.project) else "idle"},
             **self.list_setups(), "version": self.version(),
         }
 
@@ -460,6 +461,7 @@ class Studio:
             raise Refused(422, "Some settings need your attention.", problems=problems)
         if loaded.errors:
             raise Refused(422, "config.env has lines that can't be read. Save your settings here to repair it.")
+        self.build.setup = setups.in_use(self.project)
         self.build.start(loaded.values)
         return {"state": self.build.state}
 
@@ -499,7 +501,10 @@ class Studio:
 
     def rename_setup(self, body: dict) -> dict:
         with self.changing_setups():
+            current = setups.in_use(self.project)
             setups.rename(self.project, given_name(body, "name"), given_name(body, "to"))
+            if self.build.setup == current:
+                self.build.setup = setups.in_use(self.project)
         return self.list_setups()
 
     def delete_setup(self, body: dict) -> dict:

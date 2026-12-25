@@ -235,7 +235,7 @@ def set_wifi(name: str, password: str) -> None:
 
 
 def set_password(password: str, settings: dict[str, str]) -> None:
-    """First of the apps that use the same one, then of the Pi itself."""
+    """Of the Pi itself and of the apps that use the same one."""
     SECRET.mkdir(mode=0o700, exist_ok=True)
     file = SECRET / "password"
     try:
@@ -246,7 +246,13 @@ def set_password(password: str, settings: dict[str, str]) -> None:
         }
         for script in sorted((ROOT / OURS / "apps").glob("*.password.sh")):
             print(f"Setting the password of {script.name.split('.')[0]}", flush=True)
-            run("bash", "-e", script, env=environment, stdin=subprocess.DEVNULL)
+            try:
+                run("bash", "-e", script, env=environment, stdin=subprocess.DEVNULL)
+            except subprocess.CalledProcessError as error:
+                if not (ROOT / DONE).exists():
+                    raise
+                # Such as an app that was removed. That mustn't stop someone who forgot the password from getting back in
+                print(f"That didn't work, so it keeps the password it had: {error.output}", flush=True)
     finally:
         shutil.rmtree(SECRET)
     run("chpasswd", input=f"{settings['FIRST_USER_NAME']}:{password}\n")

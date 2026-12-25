@@ -719,6 +719,8 @@ def stopped(parts: list[str], user: str, new_app: bool = False):
             for service in services:
                 run("systemctl", "start", service)
             for app in apps:
+                if new_app or running[app]:
+                    compose(app, "stop")  # After Ctrl+C it can still be stopping, and starting it does nothing until it has
                 if new_app:
                     run("systemctl", "start", "--no-block", f"compose@{app}.service")
                 elif running[app] and compose(app, "start", *running[app]).returncode and compose(app, "up", "--detach").returncode:
@@ -1003,12 +1005,23 @@ def shorten(paths: list[str]) -> str:
 
 def keep_new_settings(copier: Copier) -> None:
     """How a Docker app is started comes from the new image. Its data comes from the old one."""
+    password = re.search(r"^DATABASE_PASSWORD=.*", read(copier.top, ".env"), re.MULTILINE)
+    version = re.search(r"image: nextcloud:\d+", read(copier.top, "compose.yaml"))
     for path in copier.place.iterdir():
         ours, theirs = path.name in ("compose.yaml", ".env"), copier.top / path.name
         if ours and theirs.is_file() and not filecmp.cmp(path, theirs, shallow=False):
             theirs.replace(copier.top / f"{path.name}.old")
         if (ours or not os.path.lexists(theirs)) and run("cp", "-a", "--", str(path), str(theirs)).returncode:
             raise Problem(f"Couldn't copy {path}. Is this Pi's card full?")
+    # The database keeps the password it was made with
+    if password:
+        path = copier.top / ".env"
+        others = [line for line in path.read_text().splitlines() if not line.startswith("DATABASE_PASSWORD=")]
+        save(path, "\n".join([*others, password[0]]) + "\n", stat.S_IMODE(path.stat().st_mode), path.stat())
+    # Nextcloud can't read newer data, and only goes up one version at a time
+    if version:
+        path = copier.top / "compose.yaml"
+        save(path, re.sub(r"image: nextcloud:\d+", version[0], path.read_text()), stat.S_IMODE(path.stat().st_mode), path.stat())
 
 
 def make_volume(name: str, app: str) -> None:

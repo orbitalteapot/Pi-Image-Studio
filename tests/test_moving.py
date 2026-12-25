@@ -115,6 +115,19 @@ class Moving(ProjectTest):
                          {"compose.yaml": "new", "compose.yaml.old": "old", "data/db": "old"})
         self.assertEqual(self.read("home/kari/pi-restore-kept/opt/compose/ha/data/db-wal"), "new")
 
+    def test_the_data_of_a_docker_app_still_opens(self):
+        self.write(self.old, "opt/compose/x/compose.yaml", "image: nextcloud:36\n")
+        self.write(self.old, "opt/compose/x/compose.yaml.old", "image: nextcloud:34\n")  # From an earlier move
+        self.write(self.old, "opt/compose/x/.env", "PI_NAME=old\nDATABASE_PASSWORD=old\n")
+        self.write(self.new, "opt/compose/x/compose.yaml", "image: nextcloud:35 # One\nimage: nextcloud:35\nimage: redis:8\n")
+        self.write(self.new, "opt/compose/x/.env", "DATABASE_PASSWORD=new\nPI_NAME=new\n").chmod(0o600)
+        copier = self.move("docker:x")
+        moving.keep_new_settings(copier)
+        copier.swap()
+        self.assertEqual(self.read("opt/compose/x/.env"), "PI_NAME=new\nDATABASE_PASSWORD=old\n")
+        self.assertEqual((self.new / "opt/compose/x/.env").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.read("opt/compose/x/compose.yaml"), "image: nextcloud:36 # One\nimage: nextcloud:36\nimage: redis:8\n")
+
     def test_programs_in_the_home_folder_are_on_their_own(self):
         self.write(self.old, "home/pi/.kodi/userdata/db", "old")
         self.assertEqual(list(self.card()[1]["parts"]), ["kodi", "home"])
