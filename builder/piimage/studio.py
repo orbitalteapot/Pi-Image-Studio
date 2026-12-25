@@ -123,7 +123,7 @@ def estimate_size(values: Values) -> int:
     if values["KIOSK_URL"] and values["IMAGE_TYPE"] == "lite":
         size += KIOSK_SIZE
     if not settings.check_apps(values["APPS"]):
-        size += sum(CONTAINER_SIZE if APPS[key].container else APPS[key].megabytes for key in settings.chosen_apps(values))
+        size += sum(APPS[key].megabytes or CONTAINER_SIZE * APPS[key].container for key in settings.chosen_apps(values))
     return size
 
 

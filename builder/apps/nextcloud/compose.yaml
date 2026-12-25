@@ -1,0 +1,59 @@
+services:
+  nextcloud:
+    image: nextcloud:35 # Nextcloud can only go up one version at a time, so change this number yourself
+    container_name: nextcloud
+    restart: unless-stopped
+    user: "1000:0" # The first user on the Pi
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - "8081:80"
+    environment: &environment
+      MYSQL_HOST: database
+      MYSQL_DATABASE: nextcloud
+      MYSQL_USER: nextcloud
+      MYSQL_PASSWORD: ${DATABASE_PASSWORD}
+      REDIS_HOST: redis
+      NEXTCLOUD_ADMIN_USER: ${LOGIN_NAME}
+      NEXTCLOUD_ADMIN_PASSWORD: ${DATABASE_PASSWORD} # start.sh replaces it with yours
+      NEXTCLOUD_TRUSTED_DOMAINS: ${PI_NAME} ${PI_NAME}.* 10.* 172.* 192.168.* 100.* # At home, and with Tailscale
+    volumes: &volumes
+      - ./data/html:/var/www/html
+      - ./data/files:/var/www/html/data
+      - ./data/setup:/setup
+      - ./data/setup/redis.ini:/usr/local/etc/php/conf.d/redis-session.ini # Only root can write there
+      - ./start.sh:/docker-entrypoint-hooks.d/before-starting/start.sh:ro
+      - /srv/shared:/shared
+  cron: # Reminders, cleaning up and other work in the background
+    image: nextcloud:35
+    container_name: nextcloud-cron
+    restart: unless-stopped
+    user: "1000:0"
+    entrypoint: sh -c 'while sleep 300; do php /var/www/html/cron.php; done'
+    depends_on:
+      - nextcloud
+    environment: *environment
+    volumes: *volumes
+  database:
+    image: mariadb:11.8 # A version that Nextcloud recommends
+    container_name: nextcloud-database
+    restart: unless-stopped
+    command: --transaction-isolation=READ-COMMITTED
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: 1
+      MARIADB_DATABASE: nextcloud
+      MARIADB_USER: nextcloud
+      MARIADB_PASSWORD: ${DATABASE_PASSWORD}
+    healthcheck:
+      test: healthcheck.sh --connect --innodb_initialized
+      interval: 10s
+      start_period: 10m # The first start is slow on an SD card
+    volumes:
+      - ./data/database:/var/lib/mysql
+  redis:
+    image: redis:alpine
+    container_name: nextcloud-redis
+    restart: unless-stopped

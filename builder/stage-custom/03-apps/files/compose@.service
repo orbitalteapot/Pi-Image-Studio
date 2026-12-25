@@ -11,6 +11,8 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/compose/%i
+# Some apps have a script for what every Pi has to do by itself, such as making a password
+ExecStartPre=/bin/sh -c '[ ! -f before-start ] || exec sh -e before-start'
 # Downloads the app the first time. After that Docker itself also starts it at boot,
 # so it works without internet.
 ExecStart=/usr/bin/docker compose up --detach --remove-orphans --quiet-pull
