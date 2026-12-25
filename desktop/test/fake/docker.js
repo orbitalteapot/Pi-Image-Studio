@@ -12,7 +12,14 @@ const mode = existsSync(file("mode")) ? readFileSync(file("mode"), "utf8").trim(
 appendFileSync(file("calls"), `${command}\n`);
 
 const fail = (text, code = 1) => { console.error(text); process.exit(code); };
-const container = () => (existsSync(file("container")) ? JSON.parse(readFileSync(file("container"), "utf8")) : null);
+/** The one that runs. */
+function container() {
+  try {
+    const found = JSON.parse(readFileSync(file("container"), "utf8"));
+    process.kill(found.pid, 0); // Only asks if it's there
+    return found;
+  } catch { return null; }
+}
 
 if (args[0] === "version") {
   if (mode === "stopped") fail("failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running");
@@ -39,12 +46,15 @@ else if (command.includes(" build ")) {
   writeFileSync(file("image"), process.env.PI_STUDIO_VERSION);
 } else if (command.includes(" up ")) {
   const port = Number(process.env.PI_STUDIO_PORT);
+  if (mode === "slow") await sleep(1500);
   if (mode === "taken" && port === 8180) fail("Bind for 127.0.0.1:8180 failed: port is already allocated");
   const child = spawn(process.execPath, [path.join(import.meta.dirname, "studio.js"), String(port)], { detached: true, stdio: "ignore" });
   child.unref();
   if (container()) process.kill(container().pid); // The container is replaced
   writeFileSync(file("container"), JSON.stringify({ port, pid: child.pid, folder: args[args.indexOf("--project-directory") + 1] }));
+  appendFileSync(file("calls"), "the container has started\n");
 } else if (/ (stop|down) /.test(`${command} `)) {
+  if (mode === "slow") await sleep(1500);
   if (container()) process.kill(container().pid);
   rmSync(file("container"), { force: true });
 }

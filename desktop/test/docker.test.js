@@ -64,6 +64,8 @@ test("tells the problems with Docker apart", async () => {
   assert.equal(await ask(linux, noServer("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")), "stopped");
   assert.equal(await ask(mac, noServer("request returned Internal Server Error for API route and version")), "stopped");
   assert.equal(await ask(mac), "stopped", "docker doesn't answer in time");
+  assert.equal(await ask(mac, noServer("permission denied while trying to connect to the docker API at unix:///var/run/docker.sock")), "stopped", "another account started Docker");
+  assert.equal(await diagnose("/snap/bin/docker", linux, fake(server("29.0.1"), compose)), "snap");
 });
 
 test("on Windows, sees that virtualisation or WSL is missing", async () => {

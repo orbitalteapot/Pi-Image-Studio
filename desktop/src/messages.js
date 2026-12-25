@@ -58,8 +58,16 @@ const screens = {
   } : {
     title: "Your account may not use Docker yet", text: "Docker is running, but it only listens to the administrator. You can change that now, with your password.",
     button: { label: "Give permission", action: "allow-docker" },
-    steps: ["Press the button and type your password.", "If this message comes back, restart your computer once."],
+    steps: on.refused ? ["That didn't work. Open the Terminal app instead.", `Type this and press Enter: sudo groupadd -f docker && sudo usermod -aG docker ${on.refused}`, "Restart your computer."]
+      : ["Press the button and type your password.", "If this message comes back, restart your computer once."],
     note: "Only do this on your own computer. Programs that may use Docker can change everything on it.",
+  }),
+
+  snap: () => ({
+    title: "This needs another version of Docker", text: "Your Docker comes from the snap store. That version can't read the files of other apps, so Pi Image Studio can't work with it.",
+    button: { label: "Go to the download page", action: "get-docker" },
+    steps: ["Open the Terminal app, type this and press Enter: sudo snap remove docker", "Then press the button and follow the page that opens."],
+    note: "Removing it also deletes the containers and images that you have in Docker now.",
   }),
 
   old: (on) => ({
