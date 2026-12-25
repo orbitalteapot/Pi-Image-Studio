@@ -5,6 +5,7 @@ which talk to the JSON functions below. The build runs as its own program, so it
 when the browser is closed.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -17,18 +18,19 @@ import sys
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from PIL import Image, ImageOps
 
-from . import settings
+from . import settings, setups
 from .apps import APPS, PRESETS
+from .build import BuildError
 from .prepare import PICTURES as WALLPAPER_TYPES
 from .settings import SETTINGS, Values
 from .splash import ANIMATION_TYPES, BEST_MOMENT, LOGO_TYPES, Splash, SplashError, find_file, to_rgba, wallpaper
@@ -66,6 +68,10 @@ class Refused(Exception):
 
 def public(values: Values) -> Values:
     return {name: value for name, value in values.items() if name not in SECRETS}
+
+
+def saved_secrets(values: Values) -> list[str]:
+    return [name for name in SECRETS if values[name]]
 
 
 def describe_groups() -> list[dict]:
@@ -350,11 +356,12 @@ class Build:
 
 class Studio:
     def __init__(self, project: Path, command: list[str]) -> None:
+        self.project = project
         self.config = project / "config.env"
         self.pictures = Pictures(project)
         self.previews = Previews()
         self.build = Build(project, command)
-        self.saving = threading.Lock()
+        self.saving = threading.RLock()
 
     def saved(self) -> settings.Loaded:
         return settings.load(self.config, environment={})
@@ -381,19 +388,44 @@ class Studio:
         found = {**self.pictures.problems(values), **settings.check(values)}
         return {name: found[name] for name in SETTINGS if name in found}  # From top to bottom
 
+    @contextmanager
+    def page_shows(self, setup: str | None) -> Iterator[None]:
+        """Another tab or the terminal can switch to another setup. A page that still shows the
+        old one mustn't save its settings and pictures there."""
+        with self.saving:
+            if setup is not None and setups.tidy(setup) != (current := setups.in_use(self.project)):
+                raise Refused(412, f"Another tab or the terminal opened the setup “{current}”. Reload this page to see it.", elsewhere=current)
+            yield
+
+    def version(self) -> str:
+        """Changes when a setting in config.env does, also when you do that by hand. Not for another
+        password: a page only sends the ones you type, so it can't put an old one back."""
+        values = self.saved().values
+        return hashlib.sha256(json.dumps([public(values), saved_secrets(values)]).encode()).hexdigest()[:16]
+
+    def same_version(self, body: dict) -> None:
+        if body.get("version", version := self.version()) != version:
+            raise Refused(412, "Your settings were changed somewhere else. Reload this page to see them.", version=version)
+
     # Each of these answers one request: (query or body) -> JSON
 
     def start(self, _query: dict) -> dict:
+        with self.saving:
+            return self.everything()
+
+    def everything(self) -> dict:
+        setups.recover(self.project)
         loaded = self.saved()
         return {
             "groups": describe_groups(), "apps": describe_apps(),
             "presets": [{"key": key, "label": p.label, "description": p.description, "values": p.values} for key, p in PRESETS.items()],
-            "values": public(loaded.values), "saved_secrets": [name for name in SECRETS if loaded.values[name]],
+            "values": public(loaded.values), "saved_secrets": saved_secrets(loaded.values),
             "new": not self.config.exists(), "notes": loaded.notes + loaded.errors,
             "countries": [{"code": code, "name": name} for code, name in settings.country_names().items()],
             "time_zones": settings.time_zones(), "locales": settings.locales(),
             "keyboards": [{"code": code, "name": name} for code, name in settings.keyboards().items()],
             "custom": self.pictures.present(), "build": {"state": self.build.state},
+            **self.list_setups(), "version": self.version(),
         }
 
     def region(self, query: dict) -> dict:
@@ -412,11 +444,12 @@ class Studio:
 
     def save(self, body: dict) -> dict:
         with self.saving:
+            self.same_version(body)
             values = self.merge(body.get("values"))
             if problems := self.problems(values):
                 raise Refused(422, "Some settings need your attention.", problems=problems)
             settings.save(self.config, values)
-        return {"problems": {}, "saved_secrets": [name for name in SECRETS if values[name]]}
+            return {"problems": {}, "saved_secrets": saved_secrets(values), "version": self.version()}
 
     def start_build(self, _body: dict) -> dict:
         loaded = self.saved()
@@ -430,6 +463,46 @@ class Studio:
     def stop_build(self, _body: dict) -> dict:
         self.build.stop()
         return {"state": self.build.state}
+
+    def list_setups(self) -> dict:
+        return {"setup": setups.in_use(self.project), "setups": setups.all_names(self.project)}
+
+    @contextmanager
+    def changing_setups(self) -> Iterator[None]:
+        if self.build.state == "running":
+            raise Refused(409, setups.BUILDING)
+        try:
+            with setups.alone(self.project):
+                yield
+        except (setups.SetupError, BuildError) as error:
+            raise Refused(409, str(error)) from error
+
+    def open_setup(self, body: dict) -> dict:
+        """First keeps what is on the page, also when it isn't ready for a build yet."""
+        name = given_name(body, "name")
+        with self.changing_setups():
+            if body.get("new"):
+                setups.check_new(name, setups.all_names(self.project))
+            elif not setups.find(name, setups.all_names(self.project)):
+                raise setups.SetupError(f"There is no setup called “{name}”.")
+            if body.get("values") is not None:
+                self.same_version(body)
+                values = self.merge(body["values"])
+                if broken := {name: problem for name, value in values.items() if (problem := settings.breaks_the_file(value))}:
+                    raise Refused(422, "Some settings need your attention.", problems=broken)
+                settings.save(self.config, values)
+            setups.switch(self.project, name, new=bool(body.get("new")))
+        return self.list_setups()
+
+    def rename_setup(self, body: dict) -> dict:
+        with self.changing_setups():
+            setups.rename(self.project, given_name(body, "name"), given_name(body, "to"))
+        return self.list_setups()
+
+    def delete_setup(self, body: dict) -> dict:
+        with self.changing_setups():
+            setups.delete(self.project, given_name(body, "name"))
+        return self.list_setups()
 
     # These answer with a picture: (content type, bytes), or None when nobody waits for it any more
 
@@ -477,6 +550,12 @@ class Studio:
         return "image/jpeg", self.previews.get(("wallpaper", *colours, width, bool(own), self.pictures.version()), draw, wanted)
 
 
+def given_name(body: dict, key: str) -> str:
+    if not isinstance(name := body.get(key), str):
+        raise Refused(400, "The name of the setup is missing.")
+    return setups.tidy(name)
+
+
 def picture_width(query: dict) -> int:
     try:
         return min(960, max(160, int(query.get("width", "640")))) // 32 * 32
@@ -493,7 +572,8 @@ class Handler(BaseHTTPRequestHandler):
     PAGES = {"/": "index.html", **{f"/{file.name}": file.name for file in PAGES.glob("*") if file.suffix in CONTENT_TYPES}}
     READ = {"/api/start": Studio.start, "/api/region": Studio.region}
     DRAW = {"/api/preview.webp": Studio.preview, "/api/wallpaper.jpg": Studio.wallpaper}
-    CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build}
+    CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build,
+              "/api/setups/open": Studio.open_setup, "/api/setups/rename": Studio.rename_setup, "/api/setups/delete": Studio.delete_setup}
 
     def do_GET(self) -> None:
         self.answer(self.get)
@@ -563,9 +643,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(400, "This isn't JSON.") from None
             if not isinstance(body, dict):
                 raise Refused(400, "This isn't a JSON object.")
-            self.send_json(self.CHANGE[path](self.studio, body))
+            with self.studio.page_shows(self.shown_setup() if path != "/api/stop" else None):
+                answer = self.CHANGE[path](self.studio, body)
+            self.send_json(answer)
         elif kind in PICTURES and kind != path:
-            self.studio.pictures.add(kind, self.body(MAX_UPLOAD))
+            data = self.body(MAX_UPLOAD)
+            with self.studio.page_shows(self.shown_setup()):
+                self.studio.pictures.add(kind, data)
             self.send_json({"custom": self.studio.pictures.present()})
         else:
             raise Refused(404, "There is nothing here.")
@@ -575,8 +659,14 @@ class Handler(BaseHTTPRequestHandler):
         if kind not in PICTURES or kind == path:
             raise Refused(404, "There is nothing here.")
         self.body(0)
-        self.studio.pictures.remove(kind)
+        with self.studio.page_shows(self.shown_setup()):
+            self.studio.pictures.remove(kind)
         self.send_json({"custom": self.studio.pictures.present()})
+
+    def shown_setup(self) -> str | None:
+        """The setup that the page shows."""
+        name = self.headers.get("X-Pi-Setup")
+        return None if name is None else unquote(name)
 
     def body(self, longest: int) -> bytes:
         length = self.headers.get("Content-Length", "0")

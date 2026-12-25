@@ -3,6 +3,7 @@
 import * as build from "./build.js";
 import * as field from "./fields.js";
 import { draw, isMoving, onMotionChange, picturesChanged, setMoving, showMonitor, smallPicture, splashUrl } from "./preview.js";
+import * as setups from "./setups.js";
 import { $, api, debounce, h, markCurrent, remember, remembered, toast } from "./tools.js";
 
 const SECTION_NOTES = { boot: "What the Pi shows while it starts. The preview shows what you get" };
@@ -95,7 +96,8 @@ const check = debounce(async () => {
     showProblems();
     trouble("");
   } catch (error) {
-    if (error.name !== "AbortError") trouble(error.message);
+    if (error.elsewhere) setups.problem(error);
+    else if (error.name !== "AbortError") trouble(error.message);
   }
 }, 200);
 
@@ -159,8 +161,9 @@ function showDock() {
 
 async function save() {
   try {
-    const answer = await api("api/save", { values });
+    const answer = await api("api/save", { values, version: data.version });
     data.new = false;
+    data.version = answer.version;
     data.notes = [];
     $("notes").hidden = true;
     problems = {};
@@ -169,11 +172,15 @@ async function save() {
     refresh();
     return true;
   } catch (error) {
-    if (!error.problems) return toast(error.message);
+    if (!error.problems) return void setups.problem(error);
     problems = error.problems;
     for (const name in problems) touched.add(name);
     jumpTo(Object.keys(problems)[0]);
   }
+}
+
+async function saveNow() {
+  if (await save()) toast("Saved in config.env.");
 }
 
 async function buildImage() {
@@ -508,6 +515,13 @@ async function open() {
   chooseView("boot");
   refresh();
 
+  setups.setUp(data, {
+    unsaved: () => (isDirty() || data.new ? values : undefined),
+    settled: () => { saved = JSON.stringify(values); },
+    isBusy: build.isRunning,
+    save: saveNow,
+    nameThisPi: () => jumpTo("TARGET_HOSTNAME"),
+  });
   build.setUp(data.apps, buildImage, (state) => { data.build.state = state; showDock(); });
   // You may have closed the page during the build, and come back for the result
   if (["running", "done", "failed"].includes(data.build.state) && !location.hash) history.replaceState(null, "", "#build");
@@ -522,7 +536,7 @@ for (const input of document.querySelectorAll("[name=appearance]")) {
   input.addEventListener("change", () => { remember("appearance", input.value); showAppearance(input.value); });
 }
 for (const input of document.querySelectorAll("[name=view]")) input.addEventListener("change", showPreview);
-$("save").addEventListener("click", async () => { if (await save()) toast("Saved in config.env."); });
+$("save").addEventListener("click", saveNow);
 $("go").addEventListener("click", buildImage);
 $("export").addEventListener("click", () => { $("menu").hidePopover(); exportSettings(); });
 $("import").addEventListener("click", () => { $("menu").hidePopover(); $("import-file").click(); });

@@ -131,6 +131,25 @@ button:disabled { cursor: default; }
 #appearance { border-width: 1px 0 0; border-color: var(--line); border-radius: 0; margin: 0; padding: 12px; width: 100%; }
 #appearance legend { float: left; width: 100%; font-size: 0.86rem; color: var(--soft); padding-bottom: 6px; }
 
+.brand::after { content: ""; width: 1px; height: 22px; background: var(--edge); }
+#setup-button { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 auto 0 4px; padding-inline: 10px; font-weight: 600; }
+#setup-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#setup-button svg, #setup-menu svg { flex: none; width: 16px; height: 16px; }
+#setup-menu { top: 54px; width: min(360px, calc(100vw - 24px)); }
+#setup-menu ul { max-height: min(340px, 50vh); overflow-y: auto; margin: 0 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+#setup-menu li { display: flex; align-items: center; }
+#setup-menu button { outline-offset: -3px; display: flex; align-items: center; gap: 10px; }
+#setup-menu li button:not(.setup) { width: auto; padding: 11px; color: var(--soft); }
+#setup-menu .setup { flex: 1; min-width: 0; }
+#setup-menu .setup span { min-width: 0; overflow-wrap: anywhere; }
+#setup-menu .setup[aria-current] { font-weight: 650; }
+#setup-menu .setup:not([aria-current]) svg { visibility: hidden; }
+#setup-menu button:disabled { opacity: 0.55; background: none; }
+dialog:has(#name-form) { width: min(420px, calc(100vw - 32px)); }
+#name-form { margin-top: 18px; }
+#name-form input { margin-top: 6px; }
+#name-form .problem { margin-top: 6px; }
+
 .option { display: flex; align-items: center; justify-content: space-between; padding: 12px; border-top: 1px solid var(--line); }
 #trouble { position: sticky; top: 68px; z-index: 4; box-shadow: var(--shadow); }
 .banner { max-width: 1360px; margin: 16px auto 0; padding: 12px 18px; border-left: 5px solid var(--signal); background: var(--panel); }
@@ -348,7 +367,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 
 .toast { position: fixed; z-index: 8; left: 50%; bottom: 92px; translate: -50% 20px; max-width: min(520px, calc(100vw - 32px)); width: max-content; display: flex; align-items: center; gap: 14px; padding: 11px 18px; border-radius: 8px; background: var(--ink); color: var(--panel); box-shadow: var(--shadow); opacity: 0; visibility: hidden; transition: opacity 0.18s, translate 0.18s, visibility 0.18s; }
 .toast.shown { opacity: 1; visibility: visible; translate: -50% 0; }
-.toast button { padding: 2px 6px; font-weight: 680; text-decoration: underline; text-underline-offset: 3px; }
+.toast button { white-space: nowrap; padding: 2px 6px; font-weight: 680; text-decoration: underline; text-underline-offset: 3px; }
 .toast :focus-visible { outline-color: var(--panel); }
 
 /* ---- Building ---- */
@@ -417,6 +436,7 @@ dialog p { margin-top: 10px; color: var(--soft); }
 @media (max-width: 620px) {
   .layout { padding-inline: 16px; }
   .index { margin-inline: -16px; }
+  .top { padding-inline: 12px; }
   .presets { grid-template-columns: 1fr 1fr; gap: 10px; }
   .row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px; }
   .themes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
@@ -435,6 +455,10 @@ dialog p { margin-top: 10px; color: var(--soft); }
   .problem-list { left: 12px; }
   .meter { flex-direction: column; gap: 6px; }
   .left { text-align: left; }
+}
+
+@media (max-width: 520px) {
+  .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
