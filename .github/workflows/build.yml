@@ -88,6 +88,8 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends python3-pil
           sudo useradd --non-unique --uid 1000 pi
+          # GitHub lets everyone write in new files in /opt. MariaDB doesn't trust such files
+          sudo setfacl --remove-default /opt
           # Pi-hole answers the questions of the network itself
           sudo cp /run/systemd/resolve/resolv.conf /run/resolv.conf
           sudo systemctl mask --now systemd-resolved
