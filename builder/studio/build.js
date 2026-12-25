@@ -248,7 +248,8 @@ function donePage() {
         : desktop ? null
         : kodiStarts(built) ? h("li", {}, "You can't log in on this Pi, because SSH is off. If you want to, turn SSH on and build again.")
         : h("li", {}, built.KIOSK_URL ? "To log in, connect a keyboard, press Ctrl+Alt+F2 and use " : "Connect a screen and a keyboard, and log in as ",
-          h("strong", {}, user), " with the password you chose. SSH is off.")),
+          h("strong", {}, user), " with the password you chose. SSH is off."),
+      (built.ENABLE_SSH === "1" || !kodiStarts(built)) && h("li", {}, "Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type ", copyable("pi-restore"), " there to copy your files and apps.")),
     (built.ENABLE_SSH === "1" || chosen.some((app) => app.link)) && h("p", { class: "lead" }, `If ${host} doesn't work, `, h("span", { class: "name" }, "START-HERE.html"), " explains how to find your Pi's address."),
     chosen.length ? h("h2", {}, "Your apps") : null,
     about && h("p", { class: "lead" }, about),

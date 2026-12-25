@@ -271,6 +271,8 @@ class StartPage(ProjectTest):
         self.assertIn("SSH is off", self.page(ENABLE_SSH="0"))
         self.assertIn("press Ctrl+Alt+F2, and log in", self.page(ENABLE_SSH="0", KIOSK_URL="https://x.org"))
         self.assertIn("Kodi starts on the TV", self.page(ENABLE_SSH="0", APPS="kodi"))
+        self.assertIn("pi-restore", page)
+        self.assertNotIn("pi-restore", self.page(ENABLE_SSH="0", APPS="kodi"))
 
     def test_a_desktop_opens_on_the_screen(self):
         page = self.page(("vlc",), IMAGE_TYPE="desktop")
