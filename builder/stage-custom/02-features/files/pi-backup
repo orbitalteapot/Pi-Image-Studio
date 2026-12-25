@@ -1,0 +1,1260 @@
+#!/usr/bin/python3 -I
+"""pi-restore copies your things from an old SD card or a backup to this Pi.
+pi-backup saves the same things on a USB drive or in a folder. It is one program with two names."""
+
+import contextlib
+import errno
+import fcntl
+import filecmp
+import grp
+import itertools
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+COMMAND = Path(sys.argv[0]).name
+USAGE = {
+    "pi-backup": """\
+pi-backup            Save your things on a USB drive. You choose which one
+pi-backup FOLDER     Save them in this folder, without questions
+
+It saves your home folder, the shared folder, the data of your apps and your Wi-Fi networks.
+On a new Pi or a new image, "pi-restore" puts them back.""",
+    "pi-restore": """\
+pi-restore           Copy your things from an old SD card or a backup, connected with USB
+pi-restore FOLDER    The same, from a backup or an old system in this folder
+
+The old card isn't changed.""",
+}
+
+BACKUP = "contents.json"  # Written last, so a folder without it isn't a complete backup
+ARCHIVE = "data.tar.zst"
+PIECE = 4_000_000_000  # Many USB drives can't have files of 4 GiB or more
+KEPT = "pi-restore-kept"  # In the home folder
+STAGED = ".pi-restore"  # At the end of the name of what isn't complete yet
+RECORD = Path("/var/lib/pi-image/restored.json")
+CHUNK = 256 * 1024
+XATTR = "SCHILY.xattr."  # What tar calls extra attributes
+
+# Where everything is. The part before the colon is the kind, and the part after it a name,
+# such as docker:jellyfin. These are in the same order in a backup.
+PLACES = {
+    "docker": ("opt/compose/{name}", "Docker app {name}"),
+    "volume": ("var/lib/docker/volumes/{name}/_data", "Docker volume {name}"),
+    "mqtt": ("var/lib/mosquitto", "MQTT"),
+    "printers": ("etc/cups/{name}", "Printers"),
+    "kodi": ("home/{user}/.kodi", "Kodi"),
+    "syncthing": ("home/{user}/.local/state/syncthing", "Syncthing"),
+    "syncthing-old": ("home/{user}/.config/syncthing", "Syncthing"),
+    "website": ("var/www/html", "Website"),
+    "shared": ("srv/shared", "Shared folder"),
+    "home": ("home/{user}", "Home folder"),
+}
+NAMES = {"docker": r"[A-Za-z0-9][\w-]*", "volume": r"[A-Za-z0-9][\w.-]*", "printers": r"printers\.conf|classes\.conf|ppd"}
+MERGED = ("website", "shared", "home")  # File by file. The others are replaced as a whole, because half a database is useless
+# Only copied if this Pi has the app too, which is when it has this file or folder
+NEEDS = {"docker": "opt/compose/{name}/compose.yaml", "mqtt": "etc/mosquitto/conf.d", "printers": "etc/cups/cupsd.conf", "website": "var/www/html"}
+SERVICES = {"mqtt": "mosquitto", "printers": "cups", "kodi": "kodi", "syncthing": "syncthing@{user}", "syncthing-old": "syncthing@{user}"}
+
+SKIPPED = re.compile(r"lost\+found|\.Trash(-\d+)?|\.cache|\.thumbnails|\.Xauthority|\.ICEauthority|\.xsession-errors.*|"
+                     r"Singleton(Lock|Cookie|Socket)|.*\.pi-restore")  # Chromium says its profile is in use if you copy the Singleton files
+# This Pi signs in to Raspberry Pi Connect itself
+SKIPPED_IN_HOME = (".local/share/Trash", ".config/com.raspberrypi.connect")
+# What you chose for this image: the look of the desktop and the terminal
+NEW_STAYS = (".bashrc", ".profile", ".bash_logout", ".config/labwc", ".config/pcmanfm", ".config/kanshi", ".local/share/themes")
+
+
+class Problem(Exception):
+    """Something the user can understand, and often do something about."""
+
+
+# ---- Talking to the user ----
+
+
+def say(text: str = "", end: str = "\n") -> None:
+    with contextlib.suppress(OSError):  # The window may be closed already, and there is still work to do
+        print(text, end=end, flush=True)
+
+
+def ask(question: str, default: str = "") -> str:
+    say(question, end=" ")
+    try:
+        return input().strip() or default
+    except EOFError:
+        raise Problem("\nThere is nobody to answer, so nothing was done.") from None
+
+
+def agrees(question: str) -> bool:
+    while True:
+        answer = ask(f"{question} [Y/n]", "y").lower()
+        if answer in ("y", "yes", "n", "no"):
+            return answer[0] == "y"
+
+
+def choose(title: str, choices: list[str]) -> int:
+    say(f"\n{title}\n")
+    for number, choice in enumerate(choices, 1):
+        say(f"  {number}  {choice}")
+    while True:
+        answer = ask(f"\nType a number from 1 to {len(choices)}, or press Ctrl+C to stop:")
+        if answer.isdecimal() and 1 <= int(answer) <= len(choices):
+            return int(answer) - 1
+
+
+def size(number: float) -> str:
+    if number >= 995_000_000:
+        return f"{number / 1e9:.1f} GB"
+    return f"{number / 1e6:.0f} MB" if number >= 995_000 else f"{max(1, number / 1000):.0f} kB"
+
+
+class Progress:
+    def __init__(self, total: int):
+        self.total, self.done, self.label, self.shown = total, 0, "", 0.0
+
+    def start(self, label: str) -> None:
+        if label == self.label:
+            return
+        self.line()
+        self.label, self.shown = label, 0.0
+        self.add(0)
+
+    def add(self, number: int) -> None:
+        self.done += number
+        if sys.stdout.isatty() and time.monotonic() > self.shown + 0.5:
+            self.shown = time.monotonic()
+            percent = min(99, self.done * 100 // max(1, self.total))
+            say(f"\r\033[K  {percent:2}%  {self.label}  ({size(min(self.done, self.total))} of {size(self.total)})", end="")
+
+    def line(self) -> None:
+        """The part is done."""
+        if self.label:
+            say(f"\r\033[K  {self.label}" if sys.stdout.isatty() else f"  {self.label}")
+        self.label = ""
+
+
+@contextlib.contextmanager
+def no_interruptions():
+    """For the few seconds in which stopping halfway would leave a mess."""
+    old = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, action in old.items():
+            signal.signal(number, action)
+
+
+def run(*command: str, **options) -> subprocess.CompletedProcess:
+    try:
+        # In a session of its own, because Ctrl+C is only for us
+        return subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, **options)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(command, 127, "", "")
+
+
+# ---- A system: the one that runs, or the one on the old card ----
+
+
+def place(part: str, user: str) -> str:
+    kind, _, name = part.partition(":")
+    return PLACES[kind][0].format(user=user, name=name)
+
+
+def label(part: str) -> str:
+    kind, _, name = part.partition(":")
+    return PLACES[kind][1].format(name=name)
+
+
+def is_valid(part: str) -> bool:
+    kind, _, name = part.partition(":")
+    return kind in PLACES and bool(re.fullmatch(NAMES.get(kind, ""), name))
+
+
+def inside(root: Path, path: str) -> Path | None:
+    """The path in this system, if it is really there and not a link to somewhere else."""
+    found = root / path
+    return found if os.path.realpath(found) == os.path.join(os.path.realpath(root), path) and os.path.lexists(found) else None
+
+
+def read(root: Path, path: str) -> str:
+    found = inside(root, path)
+    try:
+        return found.read_text(encoding="utf-8", errors="surrogateescape") if found and found.is_file() else ""
+    except OSError:
+        return ""
+
+
+def folders(root: Path, path: str) -> list[Path]:
+    found = inside(root, path)
+    try:
+        return sorted(folder for folder in found.iterdir() if folder.is_dir() and not folder.is_symlink()) if found else []
+    except OSError:
+        return []
+
+
+def names(root: Path, path: str) -> dict[int, str]:
+    """Number -> name, from /etc/passwd or /etc/group"""
+    lines = [line.split(":") for line in read(root, path).splitlines()]
+    return {int(line[2]): line[0] for line in reversed(lines) if len(line) > 2 and line[2].isdecimal()}
+
+
+def users(root: Path) -> list[dict]:
+    """The people who have a home folder"""
+    lines = [line.split(":") for line in read(root, "etc/passwd").splitlines()]
+    return [{"name": line[0], "uid": int(line[2]), "gid": int(line[3])} for line in lines
+            if len(line) > 5 and line[2].isdecimal() and 1000 <= int(line[2]) < 60000 and line[5] == f"/home/{line[0]}" and inside(root, f"home/{line[0]}")]
+
+
+def name_of(root: Path) -> str:
+    return read(root, "etc/hostname").strip() or "raspberrypi"
+
+
+def app_of(part: str, apps: list[str]) -> str:
+    """The Docker app that a part belongs to. Docker calls a volume <app>_<name>."""
+    kind, _, name = part.partition(":")
+    if kind == "docker":
+        return name
+    if kind != "volume":
+        return ""
+    return max((app for app in apps if name.startswith(re.sub(r"[^a-z0-9_-]", "", app.lower()) + "_")), key=len, default="")
+
+
+def find_parts(root: Path, user: str) -> list[str]:
+    """What there is to copy, in the order of PLACES, and with the volumes of an app right after it."""
+    apps = [folder.name for folder in folders(root, "opt/compose") if (folder / "compose.yaml").exists()]
+    volumes = [f"volume:{folder.name}" for folder in folders(root, "var/lib/docker/volumes")
+               if (folder / "_data").is_dir() and not re.fullmatch("[0-9a-f]{64}", folder.name)]
+    parts = [part for app in apps for part in (f"docker:{app}", *(volume for volume in volumes if app_of(volume, apps) == app))]
+    parts += [volume for volume in volumes if not app_of(volume, apps)]
+    if inside(root, "etc/cups/printers.conf"):
+        parts += ["printers:printers.conf", "printers:classes.conf", "printers:ppd"]
+    parts += [kind for kind in PLACES if kind not in NAMES]
+    return [part for part in parts if is_valid(part) and inside(root, place(part, user))]
+
+
+# ---- Wi-Fi ----
+
+
+def wifi_profile(name: str, password: str, security: str, hidden: bool) -> str:
+    password = password.replace("\\", r"\\").replace(" ", r"\s")
+    return (f"[connection]\nid=\ntype=wifi\n\n[wifi]\nmode=infrastructure\nssid={''.join(f'{byte};' for byte in name.encode(errors='surrogateescape'))}\n"
+            + ("hidden=true\n" if hidden else "") + (f"\n[wifi-security]\nkey-mgmt={security}\npsk={password}\n" if password else "")
+            + "\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n")
+
+
+def networkmanager_networks(text: str) -> dict[str, str]:
+    values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    name = values.get("ssid", "")
+    if not name or values.get("mode", "infrastructure") != "infrastructure":  # Not a hotspot
+        return {}
+    if re.fullmatch(r"(\d{1,3};)+", name):
+        name = bytes(min(255, int(byte)) for byte in name.split(";")[:-1]).decode(errors="surrogateescape")
+    return {name: text}
+
+
+def wpa_networks(text: str) -> dict[str, str]:
+    """Raspberry Pi OS 11 and older"""
+    networks = {}
+    for block in re.findall(r"^\s*network\s*=\s*\{(.*?)^\s*\}", text, re.S | re.M):
+        values = dict(re.findall(r"^\s*(\w+)\s*=\s*(.*?)\s*$", block, re.M))
+        name, password = values.get("ssid", ""), values.get("psk", "")
+        security = values.get("key_mgmt", "WPA-PSK")
+        if name[:1] == '"':
+            name = name[1:].rpartition('"')[0]
+        elif re.fullmatch("([0-9a-fA-F]{2})+", name):
+            name = bytes.fromhex(name).decode(errors="surrogateescape")
+        if not name or "EAP" in security or not (password or security == "NONE") or "wep_key0" in values:
+            continue
+        password = password[1:].rpartition('"')[0] if password[:1] == '"' else password
+        networks[name] = wifi_profile(name, password, "wpa-psk" if "PSK" in security else "sae", values.get("scan_ssid") == "1")
+    return networks
+
+
+def netplan_networks(text: str) -> dict[str, str]:
+    """Raspberry Pi OS 13 saves networks here"""
+    networks = {}
+    with contextlib.suppress(ImportError):
+        import yaml
+        with contextlib.suppress(yaml.YAMLError, AttributeError, TypeError):  # Not in the usual form
+            for device in yaml.safe_load(text)["network"].get("wifis", {}).values():
+                for name, point in device.get("access-points", {}).items():
+                    login = (point or {}).get("auth", {})
+                    security, password = login.get("key-management", "psk"), str(login.get("password", (point or {}).get("password", "")))
+                    if (point or {}).get("mode", "infrastructure") == "infrastructure" and security in ("psk", "sae", "none"):
+                        networks[str(name)] = wifi_profile(str(name), password, "sae" if security == "sae" else "wpa-psk", bool((point or {}).get("hidden")))
+    return networks
+
+
+def find_wifi(root: Path) -> dict[str, str]:
+    """Name of the network -> profile for NetworkManager"""
+    networks = wpa_networks(read(root, "etc/wpa_supplicant/wpa_supplicant.conf"))
+    for folder, pattern, reader in (("etc/netplan", "*.yaml", netplan_networks), ("etc/NetworkManager/system-connections", "*", networkmanager_networks)):
+        with contextlib.suppress(OSError):
+            for path in sorted((root / folder).glob(pattern)):
+                networks |= reader(read(root, f"{folder}/{path.name}"))
+    return networks
+
+
+def add_wifi(networks: dict[str, str], root: Path = Path("/")) -> list[str]:
+    """Adds the ones this Pi doesn't know yet."""
+    folder = root / "etc/NetworkManager/system-connections"
+    known, added = find_wifi(root), []
+    for name, profile in networks.items():
+        if name in known or not networkmanager_networks(profile):
+            continue
+        title = re.sub(r"[^\w .-]", "_", name).strip(" .") or "wifi"
+        path = next(path for number in itertools.count(1) if not (path := folder / f"{title}{f' {number}' if number > 1 else ''}.nmconnection").exists())
+        folder.mkdir(parents=True, exist_ok=True)
+        save(path, re.sub(r"(?m)^id=.*", lambda _: f"id={path.stem}", profile, count=1), 0o600)
+        added.append(name)
+    if added:
+        run("nmcli", "connection", "reload")
+    return added
+
+
+def save(path: Path, text: str, mode: int, like: os.stat_result | None = None) -> None:
+    """In one go, so there is never half a file."""
+    draft = path.with_name(STAGED)
+    draft.unlink(missing_ok=True)
+    with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8", errors="surrogateescape") as file:
+        file.write(text)
+    if like:
+        os.chown(draft, like.st_uid, like.st_gid)
+    draft.chmod(mode)
+    draft.replace(path)
+
+
+# ---- Reading files, the same way for a card and a backup ----
+
+
+def describe(path: str, name: str, links: dict[tuple[int, int], str], owners: tuple[dict, dict]) -> tarfile.TarInfo | None:
+    """What tar has to know about a file. Links has the files that have more than one name."""
+    info, status = tarfile.TarInfo(name), os.lstat(path)
+    info.mode, info.mtime = stat.S_IMODE(status.st_mode), status.st_mtime
+    info.uid, info.gid, info.uname, info.gname = status.st_uid, status.st_gid, owners[0].get(status.st_uid, ""), owners[1].get(status.st_gid, "")
+    if stat.S_ISDIR(status.st_mode):
+        info.type = tarfile.DIRTYPE
+    elif stat.S_ISLNK(status.st_mode):
+        info.type, info.linkname = tarfile.SYMTYPE, os.readlink(path)
+    elif not stat.S_ISREG(status.st_mode):
+        return None  # Sockets and such only mean something to the program that made them
+    elif first := status.st_nlink > 1 and links.get((status.st_dev, status.st_ino)):
+        info.type, info.linkname = tarfile.LNKTYPE, first
+    else:
+        info.size = status.st_size
+        if status.st_nlink > 1:
+            links[status.st_dev, status.st_ino] = name
+    with contextlib.suppress(OSError):  # Some filesystems don't have them
+        for key in os.listxattr(path, follow_symlinks=False):
+            if key.startswith("user.") or key in ("security.capability", "system.posix_acl_access", "system.posix_acl_default"):
+                info.pax_headers[XATTR + key] = os.getxattr(path, key, follow_symlinks=False).decode(errors="surrogateescape")
+    return info
+
+
+def walk(top: Path, part: str, skip: set[str], failed: list[str], saving: bool) -> Iterator[tuple[str, str]]:
+    """Path, and name below the part. A folder comes before what is in it."""
+    waiting = [(str(top), "")]
+    while waiting:
+        path, name = waiting.pop()
+        yield path, name
+        if not os.path.isdir(path) or os.path.islink(path):
+            continue
+        try:
+            entries = sorted(os.listdir(path), reverse=True)
+        except OSError:
+            failed.append(f"{label(part)}: {name}")
+            continue
+        for entry in entries:
+            below = os.path.join(name, entry)
+            if not (part in MERGED and (SKIPPED.fullmatch(entry) or part == "home" and below in SKIPPED_IN_HOME)
+                    or os.path.join(path, entry) in skip
+                    or saving and re.fullmatch(r"pi-backup-.*\d(\.unfinished)?", entry)):  # No backups of backups
+                waiting.append((os.path.join(path, entry), below))
+
+
+class Card:
+    """An old SD card, or the running system when a backup is made."""
+
+    def __init__(self, root: Path, title: str = ""):
+        self.root, self.title, self.failed = root, title, []
+        self.id = read(root, "etc/machine-id").strip() or str(root)
+
+    def contents(self, user: dict | None = None) -> dict:
+        if not user:
+            people = users(self.root)
+            if not people:
+                raise Problem("There is a Raspberry Pi system on it, but no home folder that can be read. The card may be damaged.")
+            user = people[choose("Whose home folder do you want?", [person["name"] for person in people]) if len(people) > 1 else 0]
+        self.user = user["name"]
+        say("Looking at what there is. This can take a minute...")
+        self.parts = find_parts(self.root, self.user)
+        keys = {path.name: read(self.root, f"etc/ssh/{path.name}") for path in (self.root / "etc/ssh").glob("ssh_host_*_key")}
+        return {"format": 1, "name": name_of(self.root), "user": user, "parts": {part: self.measure(part) for part in self.parts},
+                "wifi": find_wifi(self.root), "ssh": keys, "mqtt": read(self.root, "etc/mosquitto/passwd")}
+
+    def walk(self, part: str, failed: list[str]) -> Iterator[tuple[str, str]]:
+        # Kodi and Syncthing are in the home folder, but are copied on their own
+        others = {str(self.root / place(other, self.user)) for other in self.parts if other != part}
+        return walk(self.root / place(part, self.user), part, others, failed, self.root == Path("/"))
+
+    def measure(self, part: str) -> int:
+        total = 0
+        for path, _ in self.walk(part, []):
+            with contextlib.suppress(OSError):
+                status = os.lstat(path)
+                # A file can have gaps that take no space. Small files take up more than their size
+                total += min(status.st_size, status.st_blocks * 512) + 4096 if stat.S_ISREG(status.st_mode) else 4096
+        return total
+
+    def files(self, parts: list[str]) -> Iterator[tuple[str, Iterator]]:
+        for part in parts:
+            yield part, self.part_files(part)
+
+    def part_files(self, part: str) -> Iterator[tuple[tarfile.TarInfo, Callable]]:
+        owners = names(self.root, "etc/passwd"), names(self.root, "etc/group")
+        links, in_a_row = {}, 0
+        for path, name in self.walk(part, self.failed):
+            try:
+                info = describe(path, os.path.join(part, name) if name else part, links, owners)
+                in_a_row = 0
+            except OSError as error:
+                in_a_row += 1
+                if in_a_row > 20:
+                    raise Problem("The old card can't be read any more. Is it still connected?") from error
+                if error.errno != errno.ENOENT:  # Deleted in the meantime is fine
+                    self.failed.append(f"{label(part)}: {name}")
+                continue
+            if info:
+                yield info, lambda path=path: open(path, "rb", buffering=0)
+
+
+class Backup:
+    """A folder made by pi-backup"""
+
+    def __init__(self, folder: Path):
+        self.folder, self.failed, self.id = folder, [], folder.name
+        self.title = f"The backup {folder.name}"
+
+    def contents(self) -> dict:
+        damaged = Problem(f"The backup {self.folder.name} is damaged or not complete, so it can't be used.")
+        try:
+            contents = json.loads((self.folder / BACKUP).read_text(encoding="utf-8"))
+            if contents["format"] != 1:
+                raise Problem("This backup was made by a newer pi-backup. Make a new image to use it.")
+            pieces = [self.folder / f"{ARCHIVE}.{number:03}" for number in range(len(contents["pieces"]))]
+            if [path.stat().st_size for path in pieces] != contents["pieces"] or not re.fullmatch(r"[A-Za-z_][\w.-]*", contents["user"]["name"]):
+                raise damaged
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise damaged from error
+        contents["parts"] = {part: int(number) for part, number in contents["parts"].items() if is_valid(part)}
+        self.pieces = pieces
+        return contents
+
+    def files(self, parts: list[str]) -> Iterator[tuple[str, Iterator]]:
+        for part, files in itertools.groupby(self.all_files(), lambda file: file[0].name.split("/")[0]):
+            if part in parts:
+                yield part, files
+
+    def all_files(self) -> Iterator[tuple[tarfile.TarInfo, Callable]]:
+        damaged = Problem("The backup can't be read any further. The drive may be damaged or disconnected.")
+        cat = subprocess.Popen(["cat", *map(str, self.pieces)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        unpack = subprocess.Popen(["zstd", "-dcq"], stdin=cat.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        cat.stdout.close()
+        try:
+            with tarfile.open(fileobj=unpack.stdout, mode="r|", encoding="utf-8", errors="surrogateescape", bufsize=CHUNK) as archive:
+                while info := archive.next():
+                    archive.members.clear()  # Or it remembers every file, and a small Pi runs out of memory
+                    yield info, lambda info=info: archive.extractfile(info)
+            while unpack.stdout.read(CHUNK):  # Otherwise it can't finish
+                pass
+        except tarfile.TarError as error:
+            raise damaged from error
+        finally:
+            unpack.stdout.close()
+            results = unpack.wait(), cat.wait()
+        if any(results):
+            raise damaged
+
+
+# ---- Putting files in their place ----
+
+
+class Copier:
+    """Copies one part to its place, file by file."""
+
+    def __init__(self, part: str, old: dict, new: pwd.struct_passwd, progress: Progress, root: Path = Path("/")):
+        self.part, self.old, self.new, self.progress = part, old, new, progress
+        self.home = root / "home" / new.pw_name
+        self.place = root / place(part, new.pw_name)
+        self.merged = part in MERGED
+        # What replaces a whole folder is made complete next to it first
+        self.top = self.place if self.merged else self.place.with_name(self.place.name + STAGED)
+        self.exact = part.startswith(("docker:", "volume:"))  # Users in containers are other people
+        self.service = part.startswith(("mqtt", "printers"))
+        self.failed, self.times = [], []
+        self.allowed, self.checked = [], None
+
+    def owner(self, info: tarfile.TarInfo) -> tuple[int, int]:
+        if self.exact:
+            return info.uid, info.gid
+        uid, gid = info.uid, info.gid
+        if uid == self.old["uid"]:
+            uid = self.new.pw_uid
+        elif self.service and info.uname:  # They can have other numbers on this Pi
+            with contextlib.suppress(KeyError):
+                uid = pwd.getpwnam(info.uname).pw_uid
+        if gid == self.old["gid"]:
+            gid = self.new.pw_gid
+        elif self.service and info.gname:
+            with contextlib.suppress(KeyError):
+                gid = grp.getgrnam(info.gname).gr_gid
+        return uid, gid
+
+    def make_folders(self, folder: Path) -> None:
+        """Makes the folder and those above it. In the home folder, they belong to the user."""
+        for path in (*reversed(folder.parents), folder):
+            if not path.exists():
+                path.mkdir()
+                if path.is_relative_to(self.home):
+                    path.chmod(0o700)
+                    os.chown(path, self.new.pw_uid, self.new.pw_gid)
+
+    def check(self, folder: Path) -> None:
+        """A backup can't put files outside the folders it is for."""
+        if folder == self.checked:
+            return
+        real = os.path.realpath(folder)
+        if not any(real == top or real.startswith(top + "/") for top in self.allowed):
+            raise OSError(errno.EPERM, "outside its folder")
+        self.checked = folder
+
+    def copy(self, files: Iterator[tuple[tarfile.TarInfo, Callable]]) -> None:
+        self.make_folders(self.top.parent)
+        self.allowed.append(os.path.join(os.path.realpath(self.top.parent), self.top.name))
+        in_a_row = 0
+        for info, source in files:
+            below = info.name[len(self.part) + 1:]
+            path = self.top / below if below else self.top
+            try:
+                if ".." in path.parts:
+                    raise OSError(errno.EPERM, "outside its folder")
+                self.put(info, path, below, source)
+                in_a_row = 0
+            except OSError as error:
+                if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                    raise Problem("This Pi's card is full. Everything that was on it is still there. "
+                                  "Make some space, or use a bigger card, and run pi-restore again.") from error
+                self.failed.append(f"{label(self.part)}: {below}")
+                in_a_row += 1
+                if in_a_row > 20:
+                    raise Problem("Copying doesn't work any more. Is the old card or drive still connected?") from error
+        for path, when in reversed(self.times):  # Last, because every new file changes the time of its folder
+            with contextlib.suppress(OSError):
+                os.utime(path, (when, when), follow_symlinks=False)
+
+    def finish(self, path: Path, info: tarfile.TarInfo) -> None:
+        os.chown(path, *self.owner(info), follow_symlinks=False)
+        if not info.issym():
+            path.chmod(info.mode)
+        for key, value in info.pax_headers.items():
+            if key.startswith(XATTR):
+                with contextlib.suppress(OSError):
+                    os.setxattr(path, key.removeprefix(XATTR), value.encode(errors="surrogateescape"), follow_symlinks=False)
+        if info.isdir():
+            self.times.append((path, info.mtime))
+        else:
+            os.utime(path, (info.mtime, info.mtime), follow_symlinks=False)
+
+    def put(self, info: tarfile.TarInfo, path: Path, below: str, source: Callable) -> None:
+        if below:
+            self.check(path.parent)
+        there = os.lstat(path) if os.path.lexists(path) else None
+        if info.isdir():
+            self.put_folder(info, path, there)
+            return
+        self.progress.add(4096)
+        if self.is_there(info, path, there):
+            self.progress.add(info.size)
+            return
+        draft = path.with_name(STAGED)
+        draft.unlink(missing_ok=True)
+        try:
+            if info.issym():
+                draft.symlink_to(info.linkname)
+            elif info.islnk():
+                first = self.top / info.linkname[len(self.part) + 1:]
+                self.check(first.parent)
+                os.link(first, draft, follow_symlinks=False)
+            else:
+                with source() as file, open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb", buffering=0) as target:
+                    self.write(file, target, info.size)
+            if not info.islnk():
+                self.finish(draft, info)
+            if there and self.merged:
+                path = self.settle(info, draft, path, below, there)
+            elif there and stat.S_ISDIR(there.st_mode):
+                shutil.rmtree(path)
+            if path:
+                draft.replace(path)
+        finally:
+            draft.unlink(missing_ok=True)
+
+    def put_folder(self, info: tarfile.TarInfo, path: Path, there: os.stat_result | None) -> None:
+        self.progress.add(4096)
+        if self.merged and there and stat.S_ISLNK(there.st_mode) and path.is_dir() and (path == self.top or path.stat().st_uid == self.new.pw_uid):
+            self.allowed.append(os.path.realpath(path))  # Such as Games, which is a link to the shared folder
+            return
+        if there and not stat.S_ISDIR(there.st_mode):
+            self.set_aside(path) if self.merged else path.unlink()
+            there = None
+        if not there:
+            path.mkdir(mode=0o700)
+            self.checked = None
+        if not there or not self.merged:
+            self.finish(path, info)
+
+    @staticmethod
+    def is_there(info: tarfile.TarInfo, path: Path, there: os.stat_result | None) -> bool:
+        """It was copied already, or never changed."""
+        if not there:
+            return False
+        if info.issym():
+            return stat.S_ISLNK(there.st_mode) and os.readlink(path) == info.linkname
+        if info.islnk():
+            return False
+        return stat.S_ISREG(there.st_mode) and there.st_size == info.size and int(there.st_mtime) == int(info.mtime)
+
+    def write(self, source, target, length: int) -> None:
+        left = length
+        while left:
+            chunk = source.read(min(CHUNK, left))
+            if not chunk:
+                raise OSError(errno.EIO, "shorter than it should be")
+            if chunk.count(0) == len(chunk):
+                target.seek(len(chunk), os.SEEK_CUR)  # Empty parts take no space
+            else:
+                view = memoryview(chunk)
+                while view:
+                    view = view[target.write(view):]
+            left -= len(chunk)
+            self.progress.add(len(chunk))
+        target.truncate(length)
+
+    def settle(self, info: tarfile.TarInfo, draft: Path, path: Path, below: str, there: os.stat_result) -> Path | None:
+        """The same file on both, but different. Returns where the old one goes, if anywhere. Nothing is lost."""
+        if info.islnk() and os.path.samestat(there, draft.lstat()):
+            return None
+        if info.isreg() and stat.S_ISREG(there.st_mode) and filecmp.cmp(draft, path, shallow=False):
+            return path
+        if self.part == "home" and below == ".ssh/authorized_keys" and path.is_file():
+            # Both keep working, or you couldn't log in any more
+            lines = path.read_text(errors="surrogateescape").splitlines()
+            lines += [line for line in draft.read_text(errors="surrogateescape").splitlines() if line not in lines]
+            save(path, "\n".join(lines) + "\n", stat.S_IMODE(there.st_mode), there)
+            return None
+        if self.part == "home" and any(below == name or below.startswith(name + "/") for name in NEW_STAYS):
+            other = self.home / KEPT / below
+            self.make_folders(other.parent)
+            if os.path.lexists(other) and self.is_there(info, other, os.lstat(other)):
+                return None
+            return free(other)
+        self.set_aside(path)
+        return path
+
+    def set_aside(self, path: Path) -> None:
+        name = path.relative_to(self.home) if path.is_relative_to(self.home) else path.relative_to(self.home.parent.parent)
+        other = self.home / KEPT / name
+        self.make_folders(other.parent)
+        shutil.move(path, free(other))
+        self.checked = None
+
+    def swap(self) -> None:
+        """The complete copy takes the place of what is there now."""
+        if os.path.lexists(self.place):
+            self.set_aside(self.place)
+        self.top.rename(self.place)
+
+
+def free(path: Path) -> Path:
+    """The path, with a number after it if there is something already"""
+    return next(other for number in itertools.count(1) if not os.path.lexists(other := path.with_name(path.name + (f".{number}" if number > 1 else ""))))
+
+
+# ---- Programs that use the files ----
+
+
+def compose(app: str, *command: str) -> subprocess.CompletedProcess:
+    return run("docker", "compose", *command, cwd=f"/opt/compose/{app}")
+
+
+@contextlib.contextmanager
+def stopped(parts: list[str], user: str, new_app: bool = False):
+    """Stops the programs that use these parts, and starts them again, also when something goes wrong."""
+    apps = sorted({part.partition(":")[2] for part in parts if part.startswith("docker:")})
+    services = [service.format(user=user) for service in dict.fromkeys(SERVICES.get(part.partition(":")[0]) for part in parts) if service]
+    services = [service for service in services if run("systemctl", "is-active", "--quiet", service).returncode == 0]
+    running = {app: compose(app, "ps", "--services", "--status", "running").stdout.split() for app in apps}
+    try:
+        for app in apps:
+            if new_app:
+                run("systemctl", "stop", f"compose@{app}.service")  # It may still be downloading
+            if (new_app or running[app]) and compose(app, "stop").returncode:
+                raise Problem(f"Couldn't stop the Docker app {app}. Restart the Pi and try again.")
+        for service in services:
+            if run("systemctl", "stop", service).returncode:
+                raise Problem(f"Couldn't stop {service}. Restart the Pi and try again.")
+        yield
+    finally:
+        with no_interruptions():
+            for service in services:
+                run("systemctl", "start", service)
+            for app in apps:
+                if new_app:
+                    run("systemctl", "start", "--no-block", f"compose@{app}.service")
+                elif running[app] and compose(app, "start", *running[app]).returncode and compose(app, "up", "--detach").returncode:
+                    say(f"\n  Couldn't start the Docker app {app} again. Try: sudo systemctl restart compose@{app}")
+
+
+def group(parts: list[str], apps: list[str]) -> list[list[str]]:
+    """The parts that belong to the same program, and are stopped and started together"""
+    def key(part: str) -> str:
+        return app_of(part, apps) or label(part)
+    return [list(parts) for _, parts in itertools.groupby(parts, key)]
+
+
+# ---- Drives ----
+
+
+def drives() -> list[dict]:
+    """The partitions of every drive except the one this Pi runs from"""
+    result = run("lsblk", "--json", "--bytes", "--paths", "--output", "NAME,TYPE,FSTYPE,LABEL,SIZE,MODEL,MOUNTPOINTS")
+    try:
+        disks = json.loads(result.stdout)["blockdevices"]
+    except (ValueError, KeyError):
+        raise Problem("Couldn't get a list of the drives.") from None
+
+    def below(device: dict) -> list[dict]:
+        return [device, *(other for child in device.get("children", ()) for other in below(child))]
+
+    found = []
+    for disk in disks:
+        devices = below(disk)
+        mounts = {mount for device in devices for mount in device["mountpoints"] or () if mount}
+        if disk["type"] != "disk" or not re.match(r"/dev/(sd|mmcblk\d+$|nvme)", disk["name"]) or not disk["size"] or mounts & {"/", "/boot", "/boot/firmware"}:
+            continue
+        for device in devices:
+            device["model"] = " ".join((disk["model"] or "").split()) or ("SD card" if "mmcblk" in disk["name"] else "USB drive")
+            device["disk_size"] = disk["size"]
+            if device["fstype"] or len(devices) == 1:
+                found.append(device)
+    return found
+
+
+class Mounts:
+    """Opens drives, and closes them at the end."""
+
+    def __enter__(self):
+        self.folder, self.open = Path(tempfile.mkdtemp(prefix="pi-backup-", dir="/run")), []
+        return self
+
+    def __exit__(self, *_):
+        with no_interruptions():
+            for path in reversed(self.open):
+                if run("umount", str(path)).returncode:
+                    run("umount", "--lazy", str(path))
+                with contextlib.suppress(OSError):
+                    path.rmdir()
+            with contextlib.suppress(OSError):
+                self.folder.rmdir()
+
+    def mount(self, device: dict, write: bool = False) -> Path | None:
+        """Where the drive can be read, or None if it is damaged"""
+        there = next((mount for mount in device["mountpoints"] or () if mount), None)
+        if there and write:
+            return Path(there)
+        path = self.folder / str(len(self.open))
+        path.mkdir()
+        self.open.append(path)
+        if there:
+            # The desktop opened it. This way, reading a file doesn't change when it was last read
+            done = run("mount", "--bind", "-o", "ro,noatime", there, str(path))
+        else:
+            # Without noload, a card that wasn't shut down properly would be repaired, which changes it
+            options = "rw" if write else "ro,noload" if device["fstype"] in ("ext3", "ext4") else "ro"
+            done = run("mount", "-o", f"{options},nosuid,nodev", device["name"], str(path))
+        if done.returncode == 0:
+            return path
+        self.open.remove(path)
+        path.rmdir()
+        return None
+
+
+def sources_in(folder: Path, title: str = "") -> list[Card | Backup]:
+    if not folder.is_dir():
+        raise Problem(f"{folder} isn't a folder.")
+    if (folder / BACKUP).is_file():
+        return [Backup(folder)]
+    if inside(folder, "etc/passwd") and inside(folder, "home"):
+        return [Card(folder, title or f"The system in {folder}")]
+    with contextlib.suppress(OSError):
+        return [Backup(path.parent) for path in sorted([*folder.glob(f"pi-backup-*/{BACKUP}"), *folder.glob(f"*/pi-backup-*/{BACKUP}")], reverse=True)]
+    return []
+
+
+def find_sources(mounts: Mounts) -> list[Card | Backup]:
+    found, notes = [], []
+    say("Looking for an old SD card or a backup...")
+    for device in drives():
+        what = f"{device['model']}, {size(device['disk_size'])}"
+        if device["fstype"] == "crypto_LUKS":
+            notes.append(f"The drive ({what}) is encrypted, so pi-restore can't read it.\nOpen it yourself, and then use: pi-restore /the/folder/where/it/is")
+        elif device["fstype"] in ("swap", "LVM2_member", "linux_raid_member"):
+            continue
+        elif not device["fstype"]:
+            notes.append(f"This Pi can't read the drive ({what}). It may be empty or damaged.")
+        elif not (folder := mounts.mount(device)):
+            notes.append(f"This Pi can't open the drive ({what}). It may be damaged.\nIf the old Pi still starts with it, shut that Pi down properly and try again.")
+        else:
+            sources = sources_in(folder, f"The old card ({what})")
+            found += sources
+            if sources and isinstance(sources[0], Card) and "needs_recovery" in run("dumpe2fs", "-h", device["name"]).stdout:
+                sources[0].title += ". Its Pi wasn't shut down properly, so what you did last may be missing"
+    if not found:
+        raise Problem("\n".join(["No old card or backup found.", *notes, "",
+                                 "Put the old SD card in a USB card reader, or connect the USB drive with your backup.",
+                                 "Wait a few seconds, and run pi-restore again."]))
+    for note in notes:
+        say(f"\n{note}")
+    return found
+
+
+# ---- pi-backup ----
+
+
+class Steady:
+    """A file that may change while it is copied. Tar was told the size already, so it has to stay the same."""
+
+    def __init__(self, file, info: tarfile.TarInfo, failed: list[str], progress: Progress):
+        self.file, self.info, self.failed, self.progress = file, info, failed, progress
+
+    def read(self, number: int) -> bytes:
+        data = b""
+        if self.file:
+            try:
+                data = self.file.read(number)
+            except OSError:
+                self.failed.append(self.info.name)
+                self.file = None
+        self.progress.add(number)
+        return data + bytes(number - len(data))
+
+
+def summary(contents: dict) -> None:
+    apps, sizes = [part.partition(":")[2] for part in contents["parts"] if part.startswith("docker:")], {}
+    for part, number in contents["parts"].items():
+        kind, _, name = part.partition(":")
+        title = f"{label(part)} of {contents['user']['name']}" if kind == "home" else f"Docker app {app}" if (app := app_of(part, apps)) else label(part)
+        sizes[title] = sizes.get(title, 0) + number
+    say()
+    for title, number in reversed(sizes.items()):
+        say(f"  {title:<30} {size(number):>7}")
+    if contents["wifi"]:
+        say(f"  {'Wi-Fi networks':<32} {', '.join(contents['wifi'])}")
+    say()
+
+
+def choose_drive(mounts: Mounts) -> Path:
+    usable = [device for device in drives() if device["fstype"] in ("vfat", "exfat", "ntfs", "ext4", "ext3", "btrfs", "xfs", "f2fs")
+              and device["label"] not in ("bootfs", "boot", "rootfs", "EFI")]
+    if not usable:
+        raise Problem("No USB drive found. Connect one, wait a few seconds, and run pi-backup again.\n"
+                      "A drive that is new or empty may have to be formatted first, on a computer.")
+    chosen = usable[choose("Where do you want to save the backup? Nothing on the drive is erased.",
+                           [f"{device['label'] or 'Drive without a name'}, {size(device['size'])} ({device['model']})" for device in usable])]
+    folder = mounts.mount(chosen, write=True)
+    if not folder:
+        raise Problem("This Pi can't open that drive. It may be damaged.")
+    return folder
+
+
+def write_archive(folder: Path, card: Card, parts: list[str], progress: Progress) -> list[int]:
+    """Makes data.tar.zst.000 and so on. Returns their sizes."""
+    pack = subprocess.Popen(["zstd", "-qc", "-3", "-T0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    split = subprocess.Popen(["split", f"--bytes={PIECE}", "--numeric-suffixes", "--suffix-length=3", "-", folder / f"{ARCHIVE}."],
+                             stdin=pack.stdout, stderr=subprocess.PIPE, text=True, env={**os.environ, "LC_ALL": "C"}, start_new_session=True)
+    pack.stdout.close()
+    try:
+        with tarfile.open(fileobj=pack.stdin, mode="w|", format=tarfile.PAX_FORMAT, encoding="utf-8", errors="surrogateescape", bufsize=CHUNK) as archive:
+            for together in group(parts, [part.partition(":")[2] for part in parts if part.startswith("docker:")]):
+                with stopped(together, card.user):
+                    for part in together:
+                        progress.start(label(part))
+                        for info, source in card.part_files(part):
+                            add(archive, info, source, card.failed, progress)
+        progress.line()
+        pack.stdin.close()
+        if pack.wait() or split.wait():
+            raise BrokenPipeError
+    except BrokenPipeError:
+        pack.kill()
+        reason = split.communicate()[1]
+        raise Problem("The drive is full. Make some space on it, or use a bigger one." if "No space" in reason or "File too large" in reason else
+                      "Writing to the drive doesn't work any more. Is it still connected?") from None
+    finally:
+        for process in (pack, split):
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        split.stderr.close()
+    return [path.stat().st_size for path in sorted(folder.glob(f"{ARCHIVE}.*"))]
+
+
+def add(archive: tarfile.TarFile, info: tarfile.TarInfo, source: Callable, failed: list[str], progress: Progress) -> None:
+    archive.members.clear()
+    progress.add(4096)
+    if not info.isreg():
+        archive.addfile(info)
+        return
+    try:
+        file = source()
+    except OSError as error:
+        if error.errno != errno.ENOENT:
+            failed.append(info.name)
+        return
+    with file:
+        archive.addfile(info, Steady(file, info, failed, progress))
+
+
+def backup(argument: str) -> None:
+    root, new = Path("/"), this_user()
+    with Mounts() as mounts:
+        if argument:
+            target = Path(argument)
+            if not target.is_dir():
+                raise Problem(f"The folder {target} isn't there. Is the drive connected?")
+        else:
+            target = choose_drive(mounts)
+        card = Card(root)
+        contents = card.contents({"name": new.pw_name, "uid": new.pw_uid, "gid": new.pw_gid})
+        parts = list(contents["parts"])
+        summary(contents)
+        if any(part.partition(":")[0] in (*SERVICES, "docker") for part in parts):
+            say("Your apps stop for a moment while their data is copied, and start again by themselves.")
+        say("The backup has your passwords and keys in it, so keep the drive in a safe place.\n")
+        need, space = sum(contents["parts"].values()), shutil.disk_usage(target).free
+        if need > space:
+            raise Problem(f"There isn't enough space. The backup can take up to {size(need)}, and {size(space)} is free.")
+        if argument and target.stat().st_dev == root.stat().st_dev:
+            say("This folder is on the same card as the system. If that card breaks, the backup is gone too.\n")
+        if not argument and not agrees("Make the backup now?"):
+            raise Problem("OK, nothing was done.")
+
+        start = f"pi-backup-{contents['name']}-"
+        folder = target / (start + time.strftime("%Y-%m-%d-%H%M%S"))
+        draft = folder.with_name(folder.name + ".unfinished")
+        progress = Progress(need)
+        try:
+            for path in target.glob(f"{start}*.unfinished"):  # The power went off, perhaps
+                shutil.rmtree(path)
+            draft.mkdir(mode=0o700)
+            say()
+            contents["pieces"] = write_archive(draft, card, parts, progress)
+            progress.start("Finishing. Don't disconnect the drive yet")
+            (draft / "README.txt").write_text(
+                f"A backup of the Raspberry Pi \"{contents['name']}\", made on {time.strftime('%Y-%m-%d')} by pi-backup.\n"
+                "It has passwords and keys in it, so don't share it.\n\n"
+                "To put it back: connect this drive to a Pi with an image from Pi Image Studio, and run pi-restore there.\n"
+                f"To look at it on another Linux computer: cat {ARCHIVE}.* | zstd -d | tar -t\n")
+            (draft / BACKUP).write_text(json.dumps(contents))
+            os.sync()
+            draft.rename(folder)
+            os.sync()
+            progress.line()
+        except BaseException as error:
+            with no_interruptions():
+                shutil.rmtree(draft, ignore_errors=True)
+            if isinstance(error, OSError):
+                raise Problem(f"Couldn't write the backup: {error.strerror or error}.") from error
+            raise
+        used = sum(contents["pieces"])
+    say(f"\nDone. The backup is in the folder {folder if argument else folder.name}{'' if argument else ' on the drive'} ({size(used)}).")
+    if not argument:
+        say("You can disconnect the drive now. To put everything back on another Pi, run pi-restore there.")
+    if card.failed:
+        raise Problem(f"These files couldn't be read, and are missing or not complete in the backup:\n{shorten(card.failed)}")
+
+
+# ---- pi-restore ----
+
+
+def shorten(paths: list[str]) -> str:
+    return "\n".join([f"  {path}" for path in paths[:10]] + ([f"  and {len(paths) - 10} more"] if len(paths) > 10 else []))
+
+
+def keep_new_settings(copier: Copier) -> None:
+    """How a Docker app is started comes from the new image. Its data comes from the old one."""
+    for path in copier.place.iterdir():
+        ours, theirs = path.name in ("compose.yaml", ".env"), copier.top / path.name
+        if ours and theirs.is_file() and not filecmp.cmp(path, theirs, shallow=False):
+            theirs.replace(copier.top / f"{path.name}.old")
+        if (ours or not os.path.lexists(theirs)) and run("cp", "-a", "--", str(path), str(theirs)).returncode:
+            raise Problem(f"Couldn't copy {path}. Is this Pi's card full?")
+
+
+def make_volume(name: str, app: str) -> None:
+    """With the labels that Docker looks at, so it knows that the volume belongs to the app"""
+    project = re.sub(r"[^a-z0-9_-]", "", app.lower())
+    if run("docker", "volume", "inspect", name).returncode and run(
+            "docker", "volume", "create", "--label", f"com.docker.compose.project={project}",
+            "--label", f"com.docker.compose.volume={name[len(project) + 1:]}", name).returncode:
+        raise Problem("Docker doesn't run yet, so the data of your apps can't be copied. Wait a minute and run pi-restore again.")
+
+
+def add_mqtt_users(text: str) -> None:
+    """Your sensors keep their passwords. The user of this Pi keeps working too."""
+    path = Path("/etc/mosquitto/passwd")
+    if not text or not path.is_file():
+        return
+    old = [line for line in text.splitlines() if ":" in line]
+    known = {line.split(":")[0] for line in old}
+    lines = old + [line for line in path.read_text().splitlines() if line.split(":")[0] not in known]
+    if "\n".join(lines) != path.read_text().rstrip("\n"):
+        save(path, "\n".join(lines) + "\n", stat.S_IMODE(path.stat().st_mode), path.stat())
+        run("systemctl", "try-restart", "mosquitto")
+
+
+def ssh_keys(contents: dict) -> dict[str, str]:
+    """The ones that are different from this Pi's. Not damaged ones, because then you couldn't log in any more."""
+    found = {}
+    for name, text in contents["ssh"].items():
+        if re.fullmatch(r"ssh_host_\w+_key", name) and read(Path("/"), f"etc/ssh/{name}") != text:
+            with tempfile.NamedTemporaryFile("w") as file:
+                file.write(text)
+                file.flush()
+                public = run("ssh-keygen", "-y", "-P", "", "-f", file.name)
+            if public.returncode == 0:
+                found |= {name: text, f"{name}.pub": public.stdout}
+    return found
+
+
+def record(source: Card | Backup, change: dict | None = None) -> dict:
+    """Remembers which apps are done, so they aren't copied again after an interruption."""
+    try:
+        records = json.loads(RECORD.read_text())
+    except (OSError, ValueError):
+        records = {}
+    if change is not None:
+        records[source.id] = change
+        RECORD.parent.mkdir(parents=True, exist_ok=True)
+        save(RECORD, json.dumps(records), 0o600)
+    return records.get(source.id, {})
+
+
+def check_space(parts: dict[str, int], user: str) -> None:
+    need = {}
+    for part, number in parts.items():
+        path = Path("/") / place(part, user)
+        while not path.exists():
+            path = path.parent
+        device = path.stat().st_dev
+        need[device] = need.get(device, (0,))[0] + number, path
+    for number, path in need.values():
+        number, space = number + 300_000_000, shutil.disk_usage(path).free  # A system without any free space doesn't work well
+        if number > space:
+            raise Problem(f"There isn't enough space on this Pi. This needs {size(number)}, and {size(space)} is free. Use a bigger card, or clean up the old one first.")
+
+
+def restore(argument: str) -> None:
+    root, new = Path("/"), this_user()
+    with Mounts() as mounts:
+        sources = sources_in(Path(argument)) if argument else find_sources(mounts)
+        if not sources:
+            raise Problem(f"There is no backup and no old system in {argument}.")
+        source = sources[choose("What do you want to copy from?", [source.title for source in sources]) if len(sources) > 1 else 0]
+        if len(sources) == 1:
+            say(f"\nFound: {source.title}.")
+        contents = source.contents()
+        old = contents["user"]
+
+        # Some things only make sense if the new image has the app too
+        apps = [part.partition(":")[2] for part in contents["parts"] if part.startswith("docker:")]
+        missing, loose = [], []
+        for part in list(contents["parts"]):
+            kind, _, name = part.partition(":")
+            app = app_of(part, apps)
+            if kind == "volume" and not app:
+                loose.append(name)
+            elif not (root / NEEDS.get("docker" if app else kind, "").format(name=app)).exists():
+                missing.append(app or label(part))
+            else:
+                continue
+            del contents["parts"][part]
+        hotspot = any("mode=ap" in read(root, f"etc/NetworkManager/system-connections/{path.name}") for path in (root / "etc/NetworkManager/system-connections").glob("*"))
+        if hotspot:
+            contents["wifi"] = {}
+
+        say(f"\nThis is what \"{contents['name']}\" has:")
+        summary(contents)
+        if missing:
+            say(f"Not copied, because this image doesn't have them: {', '.join(dict.fromkeys(missing))}.")
+        if loose:
+            say(f"Not copied, because they don't belong to an app in /opt/compose: the Docker volumes {', '.join(loose)}.")
+        if hotspot:
+            say("Wi-Fi networks aren't copied, because this Pi makes its own.")
+        say(f"Everything goes to this Pi, for the user {new.pw_name}. The old card or backup isn't changed.\n"
+            f"If a file is different on both, you get the old one. The other one is kept in the folder {KEPT}.\n"
+            "Your password for this Pi stays the same. Apps get back the logins they had before.\n"
+            "Close your other programs first.\n")
+        earlier = record(source)
+        if earlier.get("finished"):
+            say(f"You did this before, on {earlier['finished']}. If you do it again, your apps go back to how they were on the old card.\n"
+                f"What you changed since then also goes to {KEPT}.\n")
+        elif earlier:
+            say("It stopped halfway last time, and goes on from there.\n")
+        done = earlier.get("done", [])
+        parts = {part: number for part, number in contents["parts"].items() if part not in done}
+        if not earlier:  # Otherwise a part is here already
+            check_space(parts, new.pw_name)
+        if not agrees("Copy this now?"):
+            raise Problem("OK, nothing was done.")
+        keys = ssh_keys(contents)
+        if keys and not agrees("Also use the old Pi's SSH keys? Then your computers don't warn you that this is a different Pi."):
+            keys = {}
+        say()
+
+        failed = copy_parts(source, parts, old, new, [app for app in apps if f"docker:{app}" in contents["parts"]], done)
+
+        if added := add_wifi(contents["wifi"]):
+            say(f"  Wi-Fi networks: {', '.join(added)}")
+        if (root / NEEDS["mqtt"]).exists():
+            add_mqtt_users(contents["mqtt"])
+        if keys:
+            with no_interruptions():
+                for name, text in keys.items():
+                    save(root / "etc/ssh" / name, text, 0o644 if name.endswith(".pub") else 0o600)
+                run("systemctl", "try-restart", "ssh")
+            say("  SSH keys")
+        link = Path("/home") / old["name"]
+        if not os.path.lexists(link):
+            link.symlink_to(new.pw_name)
+            say(f"  Programs that look for {link} find your files too")
+        os.sync()
+        if not failed:
+            record(source, {"finished": time.strftime("%Y-%m-%d")})
+
+    say("\nDone, except for a few files. They are listed below." if failed else "\nDone. Welcome back!")
+    if (Path("/home") / new.pw_name / KEPT).exists():
+        say(f"Files that were different are kept in {KEPT}, in your home folder. Is something missing? Then look there.\n"
+            f"If everything works, you can delete it: sudo rm -r ~/{KEPT}")
+    say("Restart the Pi now, so that every program uses your files: sudo reboot")
+    if failed:
+        raise Problem(f"\nThese can't be read on the old card or drive:\n{shorten(failed)}\nYou can run pi-restore again to try once more.")
+
+
+def copy_parts(source: Card | Backup, parts: dict[str, int], old: dict, new: pwd.struct_passwd, apps: list[str], done: list[str]) -> list[str]:
+    progress = Progress(sum(parts.values()))
+    failed, waiting = [], []
+    record(source, {"done": done})
+
+    def finish() -> None:
+        """All parts of a program are complete, so they can take the place of the new ones."""
+        if any(copier.failed for copier in waiting):
+            failed.extend(file for copier in waiting for file in copier.failed)
+            failed.append(f"{label(waiting[0].part)}: not copied at all, because it doesn't work without the files above")
+            for copier in waiting:
+                shutil.rmtree(copier.top) if copier.top.is_dir() else copier.top.unlink(missing_ok=True)
+        else:
+            with stopped([copier.part for copier in waiting], new.pw_name, new_app=True), no_interruptions():
+                for copier in waiting:
+                    if copier.part.startswith("docker:"):
+                        keep_new_settings(copier)
+                for copier in waiting:
+                    copier.swap()
+                    done.append(copier.part)
+                record(source, {"done": done})
+        waiting.clear()
+
+    groups = {part: number for number, together in enumerate(group(list(parts), apps)) for part in together}
+    for part, files in source.files(list(parts)):
+        if waiting and groups[waiting[0].part] != groups[part]:
+            finish()
+        progress.start(label(part))
+        if part.startswith("volume:"):
+            make_volume(part.partition(":")[2], app_of(part, apps))
+        copier = Copier(part, old, new, progress)
+        copier.copy(files)
+        copier.failed += source.failed  # What couldn't even be opened
+        source.failed.clear()
+        if copier.merged:
+            failed.extend(copier.failed)
+        else:
+            waiting.append(copier)
+    progress.line()
+    if waiting:
+        finish()
+    return failed
+
+
+# ---- Start ----
+
+
+def this_user() -> pwd.struct_passwd:
+    """The person who typed the command. If that is root, the first user of this Pi."""
+    people = [pwd.getpwnam(user["name"]) for user in users(Path("/"))]
+    if not people:
+        raise Problem("There is no user with a home folder on this Pi.")
+    return next((person for person in people if person.pw_name == os.environ.get("SUDO_USER")), min(people, key=lambda person: person.pw_uid))
+
+
+def interrupted(*_) -> None:
+    raise KeyboardInterrupt
+
+
+def main() -> int:
+    arguments = sys.argv[1:]
+    if len(arguments) > 1 or arguments and arguments[0].startswith("-"):
+        print(USAGE[COMMAND])
+        return 0 if arguments[0] in ("-h", "--help") else 2
+    argument = os.path.abspath(arguments[0]) if arguments else ""
+    if os.geteuid():
+        print(f"{COMMAND} needs your password to read and write every file.", flush=True)
+        os.execvp("sudo", ["sudo", os.path.abspath(sys.argv[0]), *([argument] if argument else [])])
+    sys.stdout.reconfigure(errors="replace")  # Names of files can be anything
+    sys.stderr.reconfigure(errors="replace")
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+    os.umask(0o022)
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, interrupted)
+    try:
+        with open("/run/pi-backup.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Problem("pi-backup or pi-restore is running already.") from None
+            backup(argument) if COMMAND == "pi-backup" else restore(argument)
+    except Problem as problem:
+        with contextlib.suppress(OSError):
+            print(problem, file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"Something went wrong: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        say("\n\nStopped. " + ("The backup wasn't finished, so it was removed." if COMMAND == "pi-backup" else
+                              "Nothing is lost. Run pi-restore again to go on where you were."))
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

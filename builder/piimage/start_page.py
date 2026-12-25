@@ -63,6 +63,8 @@ def login_help(values: Values, host: str) -> str:
     if values["CONNECT_KEY"]:
         parts.append(f"<p>Or open {link('https://connect.raspberrypi.com')} in any browser. "
                      "Your Connect key works once, and only for six hours after you made it, so don't wait too long with the first start.</p>")
+    if values["ENABLE_SSH"] == "1" or values["CONNECT_KEY"] or "kodi" not in split_list(values["APPS"]) or desktop:  # You can log in
+        parts.append(f"<p>Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type {code('pi-restore')} there to copy your files and apps.</p>")
     return "".join(parts)
 
 
