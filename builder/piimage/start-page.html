@@ -39,7 +39,7 @@
 </style>
 <main>
 	<h1>$name is ready</h1>
-	<p class="lead">Three short steps, and your Raspberry Pi is running.</p>
+	<p class="lead">A few short steps, and your Raspberry Pi is running.</p>
 	$picture
 
 	<h2>Start your Pi</h2>
@@ -53,6 +53,7 @@
 				<li>If it asks about customisation, skip that. Your settings are already in the image.</li>
 			</ul>
 		</li>
+		$setup
 		<li>
 			<h3>Turn it on</h3>
 			<p>Put the card in your Pi and connect the power. The first start takes a few minutes, and the Pi may restart once.</p>
@@ -69,6 +70,6 @@
 	<h2>If something doesn't work</h2>
 	<div class="trouble">$trouble</div>
 
-	<footer>The image has your passwords in it, so don't share it. This page doesn't.</footer>
+	<footer>$share</footer>
 </main>
 </html>

@@ -292,6 +292,13 @@ class StartPage(ProjectTest):
         self.assertNotIn("ssh-keygen", page)
         self.assertNotIn("press Esc", page)
 
+    def test_an_image_for_other_people(self):
+        page = self.page(SHARE_IMAGE="1", WPA_ESSID="Maker")
+        for text in ("pi-setup.txt", "bootfs", "so you can share it"):
+            self.assertIn(text, page)
+        self.assertNotIn("Maker", page)
+        self.assertNotIn("pi-setup.txt", self.page())
+
     def test_the_logo_may_disappear_during_the_build(self):
         self.assertIn("mypi is ready", self.page(SPLASH="custom"))
 

@@ -225,22 +225,26 @@ function donePage() {
   const minutes = result.minutes ?? Math.round((ended - started) / 60);
   const keys = built.APPS.split(/[ ,]+/), container = apps.some((app) => app.container && keys.includes(app.key));
   const chosen = apps.filter((app) => keys.includes(app.key) || (app.key === "docker" && container));
-  const desktop = built.IMAGE_TYPE !== "lite" && !built.KIOSK_URL;
+  const desktop = built.IMAGE_TYPE !== "lite" && !built.KIOSK_URL, share = built.SHARE_IMAGE === "1";
   let network = "Connect a network cable and turn it on.";
   if (built.WPA_ESSID) network = `Turn it on. It connects to your Wi-Fi “${built.WPA_ESSID}” by itself.`;
   if (built.HOTSPOT_NAME) network = `Turn it on, and connect your computer to its Wi-Fi network “${built.HOTSPOT_NAME}”.`;
+  if (share) network = "Put the card in the Pi and turn it on. If something in pi-setup.txt isn't right, the screen says what.";
   const about = [chosen.some((app) => app.container) && "The Pi downloads some of them the first time it starts. That needs internet, and can take ten minutes or more.",
     chosen.some((app) => isCommand(app.usage)) && "Type the commands on the Pi, after you have logged in."].filter(Boolean).join(" ");
   const size = result.megabytes >= 1000 ? `${(result.megabytes / 1000).toFixed(1)} GB` : `${result.megabytes} MB`;
   return [
     bar,
     h("p", { class: "file" }, copyable(`output/${result.image}`), h("span", {}, `${size}, made in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`)),
-    h("p", { class: "lead" }, "It's in the ", h("strong", {}, "output"), " folder of the project, together with ", h("span", { class: "name" }, "START-HERE.html"), ", which has the steps below. The image contains your passwords, so don't share it."),
+    h("p", { class: "lead" }, "It's in the ", h("strong", {}, "output"), " folder of the project, together with ", h("span", { class: "name" }, "START-HERE.html"), ", which has the steps below. ",
+      share ? "Your passwords aren't in the image, so you can share it. Everything in your customize folder is in it." : "The image contains your passwords, so don't share it."),
     h("h2", {}, "Put it on your Pi"),
     h("ol", { class: "todo" },
       h("li", {}, "Open ", h("a", { href: "https://www.raspberrypi.com/software/", target: "_blank", rel: "noreferrer" }, "Raspberry Pi Imager"), " and choose your Pi."),
       h("li", {}, "Choose ", h("strong", {}, "Use custom"), " and pick the file. Skip the customisation step, because your settings are already in the image."),
-      h("li", {}, "Write it to the SD card and put the card in the Pi. Everything on the card is erased."),
+      h("li", {}, `Write it to the SD card${share ? "" : " and put the card in the Pi"}. Everything on the card is erased.`),
+      share && h("li", {}, "Take the card out and put it back in your computer. Open the drive called ", h("strong", {}, "bootfs"), ", and in it the file ", h("strong", {}, "pi-setup.txt"),
+        ". Fill in a password and your Wi-Fi, and save the file. If Windows asks to format a drive, choose Cancel."),
       h("li", {}, network, " The first start takes a few minutes.", built.KIOSK_URL ? " Then the screen shows your web page." : kodiStarts(built) && " Then Kodi opens on the screen."),
       desktop && h("li", {}, "Connect a screen, a keyboard and a mouse. ", ...(built.AUTOLOGIN === "1" ? ["The desktop opens by itself."]
         : ["When the desktop asks, log in as ", h("strong", {}, user), " with the password you chose."])),

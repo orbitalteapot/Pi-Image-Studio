@@ -15,11 +15,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from .apps import APPS, PRESETS, with_docker
+from .rules import (WIFI_PASSWORD, ZONEINFO, check_country, check_hostname, check_keyboard, check_password, check_time_zone, check_wifi_name,  # noqa: F401
+                    check_wifi_password, countries, country_names, keyboards, matches, time_zones, usual_keyboard, usual_time_zone)
 from .themes import THEMES, missing_letters
 
-ZONEINFO = Path("/usr/share/zoneinfo")
 LOCALES = Path("/usr/share/i18n/SUPPORTED")
-KEYBOARDS = Path("/usr/share/X11/xkb/rules/base.lst")
 
 # From older versions of this project. Accepted in config.env, but they do nothing now.
 RETIRED = {"RELEASE", "USE_QCOW2", "BASE_QCOW2_SIZE", "STAGE_LIST", "KEYBOARD_LAYOUT"}
@@ -42,6 +42,8 @@ class Setting:
     needs: tuple[str, tuple[str, ...]] | None = None
     # pi-gen uses it in its own stages, so changing it means a full rebuild
     base: bool = False
+    # Not used in an image for other people (SHARE_IMAGE)
+    personal: bool = False
 
 
 @dataclass(frozen=True)
@@ -55,53 +57,11 @@ class Group:
 # ---- Rules. Each returns the end of a sentence that starts with the setting's name. ----
 
 
-def matches(pattern: str, message: str) -> Callable[[str], str | None]:
-    rule = re.compile(pattern, re.ASCII)
-    return lambda value: None if rule.fullmatch(value) else message
-
-
-@lru_cache
-def countries() -> dict[str, str]:
-    """Country code -> its first time zone"""
-    found: dict[str, str] = {}
-    for line in (ZONEINFO / "zone.tab").read_text().splitlines():
-        if line and not line.startswith("#"):
-            code, _, zone = line.split("\t")[:3]
-            found.setdefault(code, zone)
-    return found
-
-
-@lru_cache
-def country_names() -> dict[str, str]:
-    lines = (ZONEINFO / "iso3166.tab").read_text(encoding="utf-8").splitlines()
-    names = dict(line.split("\t")[:2] for line in lines if line and not line.startswith("#"))
-    return {code: names.get(code, code) for code in countries()}
-
-
-@lru_cache
-def time_zones() -> list[str]:
-    lines = (ZONEINFO / "zone.tab").read_text().splitlines()
-    return sorted({"UTC"} | {line.split("\t")[2] for line in lines if line and not line.startswith("#")})
-
-
 @lru_cache
 def locales() -> list[str]:
     """Languages that use UTF-8, which is all pi-gen can generate"""
     lines = (line.split() for line in LOCALES.read_text().splitlines())
     return sorted({parts[0] for parts in lines if len(parts) == 2 and parts[1] == "UTF-8"})
-
-
-@lru_cache
-def keyboards() -> dict[str, str]:
-    """Keyboard code -> name, for example gb -> English (UK)"""
-    found, active = {}, False
-    for line in KEYBOARDS.read_text(encoding="utf-8").splitlines():
-        if line.startswith("!"):
-            active = line.split()[1:] == ["layout"]
-        elif active and line.strip():
-            code, name = line.split(maxsplit=1)
-            found[code] = name.strip()
-    return found
 
 
 def check_user(value: str) -> str | None:
@@ -113,22 +73,6 @@ def check_user(value: str) -> str | None:
     # In the image, but maybe not in this container
     taken |= {"gpio", "i2c", "spi", "input", "render", "netdev", "docker", "messagebus", "avahi", "lightdm", "ssh", "sshd", "polkitd"}
     return f'can\'t be "{value}": the system already uses that name' if value in taken else None
-
-
-def check_password(value: str) -> str | None:
-    if value in ("", "supersecretpassword"):
-        return "is missing: choose a password"
-    return "is too long: use at most 254 characters" if len(value.encode()) > 254 else None  # smbpasswd and openssl take no more
-
-
-def check_wifi_name(value: str) -> str | None:
-    if value == "yourssid":
-        return "is still the example value. Leave it empty if you don't use Wi-Fi"
-    return "is too long: Wi-Fi names have at most 32 characters" if len(value.encode()) > 32 else None
-
-
-def check_wifi_password(value: str) -> str | None:
-    return "is still the example value" if value == "yourwifipassword" else WIFI_PASSWORD(value)
 
 
 def check_ip(value: str) -> str | None:
@@ -184,7 +128,6 @@ def split_list(value: str) -> list[str]:
 
 
 ON_OFF = matches("[01]", "must be 1 (on) or 0 (off)")
-WIFI_PASSWORD = matches(r"[ -~]{8,63}|[0-9A-Fa-f]{64}", "must have 8 to 63 characters, without accents or symbols like €")
 COLOUR = matches("#[0-9A-Fa-f]{6}", "must be a colour such as #00e5a0")
 
 
@@ -205,44 +148,42 @@ GROUPS: tuple[Group, ...] = (
             ("arm64", "Pi 3, 4, 5, Zero 2 W", "64-bit. Also Pi 400 and 500"),
             ("armhf", "Pi 1, 2, Zero, Zero W", "32-bit. Works on every model, but a kiosk, the Chromium browser and apps in Docker need a Pi 2 or newer"))),
         Setting("TARGET_HOSTNAME", "Name on the network", default="raspberrypi", help="You reach your Pi at <name>.local",
-                check=matches(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", "can only contain letters, numbers and dashes, and can't start or end with a dash")),
+                check=check_hostname),
+        switch("SHARE_IMAGE", "Make an image for other people", "Without your password, Wi-Fi and keys. Whoever uses it fills in their own in the file pi-setup.txt on the SD card"),
     )),
     Group("login", "Login", "The account you log in with", (
         Setting("FIRST_USER_NAME", "Username", check=check_user, placeholder="kari", base=True),
-        Setting("FIRST_USER_PASS", "Password", "secret", check=check_password),
+        Setting("FIRST_USER_PASS", "Password", "secret", check=check_password, personal=True),
         switch("AUTOLOGIN", "Log in automatically", "No password on the screen connected to the Pi. SSH still asks for it"),
         switch("PASSWORDLESS_SUDO", "Never ask for a password with sudo", advanced=True, base=True),
     )),
     Group("region", "Region", "Decides the time, the keyboard and the Wi-Fi channels", (
-        Setting("WPA_COUNTRY", "Country", default="GB", help="Two-letter code", base=True,
-                check=lambda v: None if v in countries() else "must be a two-letter country code, such as GB, US or NO"),
-        Setting("TIMEZONE_DEFAULT", "Time zone", default="Europe/London", base=True,
-                check=lambda v: None if v in time_zones() else "isn't a known time zone. Examples: Europe/London, America/New_York"),
+        Setting("WPA_COUNTRY", "Country", default="GB", help="Two-letter code", base=True, check=check_country),
+        Setting("TIMEZONE_DEFAULT", "Time zone", default="Europe/London", base=True, check=check_time_zone),
         Setting("LOCALE_DEFAULT", "Language", default="en_GB.UTF-8", base=True,
                 check=lambda v: None if v in locales() else "isn't a known language. Examples: en_GB.UTF-8, nb_NO.UTF-8"),
-        Setting("KEYBOARD_KEYMAP", "Keyboard", default="gb", base=True,
-                check=lambda v: None if v in keyboards() else "isn't a known keyboard. Examples: gb, us, de, no"),
+        Setting("KEYBOARD_KEYMAP", "Keyboard", default="gb", base=True, check=check_keyboard),
     )),
     Group("network", "Network", "Leave Wi-Fi empty if you use a network cable", (
-        Setting("WPA_ESSID", "Wi-Fi name", check=check_wifi_name),
-        Setting("WPA_PASSWORD", "Wi-Fi password", "secret", check=check_wifi_password, help="Leave empty for an open network"),
-        switch("WPA_HIDDEN", "The Wi-Fi name is hidden", advanced=True),
-        Setting("STATIC_IP", "Fixed IP address", placeholder="192.168.1.50/24", check=check_ip, advanced=True, help="Empty = automatic, which suits most people"),
-        Setting("STATIC_GATEWAY", "Router address", placeholder="192.168.1.1", check=check_addresses, advanced=True),
-        Setting("STATIC_DNS", "DNS servers", placeholder="1.1.1.1 9.9.9.9", check=check_addresses, advanced=True, help="Empty = the router"),
-        Setting("STATIC_DEVICE", "Fixed address applies to", "choice", "cable", advanced=True,
+        Setting("WPA_ESSID", "Wi-Fi name", check=check_wifi_name, personal=True),
+        Setting("WPA_PASSWORD", "Wi-Fi password", "secret", check=check_wifi_password, help="Leave empty for an open network", personal=True),
+        switch("WPA_HIDDEN", "The Wi-Fi name is hidden", advanced=True, personal=True),
+        Setting("STATIC_IP", "Fixed IP address", placeholder="192.168.1.50/24", check=check_ip, advanced=True, personal=True, help="Empty = automatic, which suits most people"),
+        Setting("STATIC_GATEWAY", "Router address", placeholder="192.168.1.1", check=check_addresses, advanced=True, personal=True),
+        Setting("STATIC_DNS", "DNS servers", placeholder="1.1.1.1 9.9.9.9", check=check_addresses, advanced=True, personal=True, help="Empty = the router"),
+        Setting("STATIC_DEVICE", "Fixed address applies to", "choice", "cable", advanced=True, personal=True,
                 options=(("cable", "Network cable", ""), ("wifi", "Wi-Fi", ""))),
-        Setting("HOTSPOT_NAME", "Create a hotspot called", check=check_wifi_name, advanced=True,
+        Setting("HOTSPOT_NAME", "Create a hotspot called", check=check_wifi_name, advanced=True, personal=True,
                 help="The Pi makes its own Wi-Fi network instead of joining one"),
-        Setting("HOTSPOT_PASSWORD", "Hotspot password", "secret", check=WIFI_PASSWORD, advanced=True),
+        Setting("HOTSPOT_PASSWORD", "Hotspot password", "secret", check=WIFI_PASSWORD, advanced=True, personal=True),
     )),
     Group("ssh", "Remote access", "Log in from another computer", (
         switch("ENABLE_SSH", "SSH", "Log in with: ssh <username>@<name>.local", "1", base=True),
-        Setting("PUBKEY_SSH_FIRST_USER", "Your public key", help="Optional. The whole line from a file like ~/.ssh/id_ed25519.pub", base=True,
+        Setting("PUBKEY_SSH_FIRST_USER", "Your public key", help="Optional. The whole line from a file like ~/.ssh/id_ed25519.pub", base=True, personal=True,
                 placeholder="ssh-ed25519 AAAA...", needs=("ENABLE_SSH", ("1",)),
                 check=matches(r"(ssh-|ecdsa-|sk-)[a-z0-9@.-]+ [A-Za-z0-9+/=]+( [^\"$`\\]*)?", "doesn't look like a public key. It should start with ssh-ed25519 or ssh-rsa")),
-        switch("PUBKEY_ONLY_SSH", "Only allow the key", "Safer: SSH never accepts the password", base=True, needs=("ENABLE_SSH", ("1",))),
-        Setting("CONNECT_KEY", "Raspberry Pi Connect key", "secret", advanced=True, placeholder="rpuak_...",
+        switch("PUBKEY_ONLY_SSH", "Only allow the key", "Safer: SSH never accepts the password", base=True, personal=True, needs=("ENABLE_SSH", ("1",))),
+        Setting("CONNECT_KEY", "Raspberry Pi Connect key", "secret", advanced=True, personal=True, placeholder="rpuak_...",
                 help="Reach your Pi from any browser. Get the key at connect.raspberrypi.com and start the Pi within six hours: it works once",
                 check=matches("rp[a-z]ak_[A-Za-z0-9_-]+", "doesn't look like a Connect key. It should start with rpuak_ or rpoak_")),
     )),
@@ -332,6 +273,8 @@ REQUIRED = {"FIRST_USER_NAME", "FIRST_USER_PASS"} | {s.name for s in SETTINGS.va
 
 
 def is_used(setting: Setting, values: Values) -> bool:
+    if setting.personal and values.get("SHARE_IMAGE") == "1":
+        return False
     return setting.needs is None or values.get(setting.needs[0], "") in setting.needs[1]
 
 
@@ -355,6 +298,8 @@ def problem_with(name: str, value: str) -> str | None:
 def check(values: Values) -> dict[str, str]:
     """All problems: setting name -> message."""
     problems = {}
+    if values["SHARE_IMAGE"] == "1":  # What is left out can't be wrong either
+        values = {name: setting.default if setting.personal else values[name] for name, setting in SETTINGS.items()}
     for name, setting in SETTINGS.items():
         if is_used(setting, values) and (message := problem_with(name, values[name])):
             problems[name] = message
@@ -517,18 +462,12 @@ def save(path: Path, values: Values) -> None:
 
 # ---- Suggestions ----
 
-# Keyboards where you can type a password without switching alphabet first
-LATIN = set("at be br ch cz de dk ee es fi fr gb hr hu ie is it lt lv nl no pl pt ro se si sk tr us".split())
-
-# The largest part of a country with several time zones. The list on the computer starts with others
-MAIN_ZONE = {"AU": "Australia/Sydney", "BR": "America/Sao_Paulo", "CA": "America/Toronto", "RU": "Europe/Moscow", "UA": "Europe/Kyiv"}
-
 
 def region_defaults(country: str) -> Values:
     """Good starting points for a country"""
     languages = [name for name in (f"en_{country}.UTF-8", f"en_{country}") if name in locales()]
     return {
-        "TIMEZONE_DEFAULT": MAIN_ZONE.get(country) or countries().get(country, "UTC"),
+        "TIMEZONE_DEFAULT": usual_time_zone(country),
         "LOCALE_DEFAULT": languages[0] if languages else "en_GB.UTF-8",
-        "KEYBOARD_KEYMAP": country.lower() if country.lower() in LATIN else "us",
+        "KEYBOARD_KEYMAP": usual_keyboard(country),
     }

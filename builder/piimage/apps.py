@@ -21,7 +21,7 @@ class App:
     desktop: bool = False  # Needs the desktop
     only_64bit: bool = False
     container: bool = False  # Runs in Docker
-    password: bool = False  # Uses the login password: has a <key>.password.sh
+    password: bool = False  # Uses the login password, in <key>.password.sh
     ports: tuple[str, ...] = ()  # Opened in the firewall
     # How to open it. {host} and {user} are filled in
     link: str = ""

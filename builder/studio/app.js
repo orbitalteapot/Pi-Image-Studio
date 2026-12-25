@@ -7,6 +7,11 @@ import * as setups from "./setups.js";
 import { $, api, debounce, h, markCurrent, remember, remembered, toast } from "./tools.js";
 
 const SECTION_NOTES = { boot: "What the Pi shows while it starts. The preview shows what you get" };
+// Instead of what is usually there, when the image is for other people
+const SHARED_NOTES = {
+  login: "Whoever uses the image chooses the password, in the file pi-setup.txt on the SD card",
+  network: "Whoever uses the image fills in their own Wi-Fi, in the file pi-setup.txt on the SD card",
+};
 const LAST_BUILD = { done: "Show your finished image", failed: "Show why the build failed" };
 const CARDS = [8, 16, 32, 64, 128];
 // These mean nothing until the other one is filled in
@@ -62,7 +67,8 @@ async function matchRegion(country) {
 
 // Without an animation or a desktop nothing has this background. A half-typed colour stays visible, because it's a problem
 const hasBackground = () => values.IMAGE_TYPE !== "lite" || !isColour(values.SPLASH_BACKGROUND) || !["default", "text"].includes(values.SPLASH);
-const isUsed = ({ name, needs }) => (!needs || needs[1].includes(values[needs[0]])) && (name !== "SPLASH_BACKGROUND" || hasBackground());
+const isShared = () => values.SHARE_IMAGE === "1";
+const isUsed = ({ name, needs, personal }) => !(personal && isShared()) && (!needs || needs[1].includes(values[needs[0]])) && (name !== "SPLASH_BACKGROUND" || hasBackground());
 // A value that you did fill in stays visible, because it can have a problem
 const isShown = (setting) => isUsed(setting) && (!(setting.name in FOLLOWS) || values[FOLLOWS[setting.name]] !== "" || values[setting.name] !== setting.default);
 const isDirty = () => JSON.stringify(values) !== saved;
@@ -398,10 +404,15 @@ function renderSections() {
   for (const group of data.groups) {
     const usual = group.settings.filter((setting) => !setting.advanced), advanced = group.settings.filter((setting) => setting.advanced);
     const folded = h("details", { class: "more" }, h("summary", {}, usual.length ? "More options" : "Show these options", h("em")), h("div", { class: "rows" }, ...advanced.map((setting) => renderSetting(setting, group))));
+    const rows = usual.length ? h("div", { class: group.key === "apps" ? "" : "rows" }, ...usual.map((setting) => renderSetting(setting, group))) : null;
     const section = h("section", { id: `section-${group.key}`, "data-group": group.key, tabindex: "-1", "aria-labelledby": `title-${group.key}` },
       h("h2", { id: `title-${group.key}` }, group.label), h("p", { class: "lead", id: `lead-${group.key}` }, SECTION_NOTES[group.key] ?? group.help),
-      usual.length ? h("div", { class: group.key === "apps" ? "" : "rows" }, ...usual.map((setting) => renderSetting(setting, group))) : null,
+      rows,
       advanced.length ? folded : null);
+    if (group.key in SHARED_NOTES) refreshers.push(() => {
+      $(`lead-${group.key}`).textContent = isShared() ? SHARED_NOTES[group.key] : group.help;
+      rows.hidden = !usual.some(isShown);
+    });
     refreshers.push(() => {
       folded.hidden = !advanced.some(isShown);
       const changed = advanced.filter((setting) => isShown(setting) && values[setting.name] !== setting.default).length;

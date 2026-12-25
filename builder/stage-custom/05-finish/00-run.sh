@@ -6,6 +6,15 @@ if [ "${FIREWALL}" = 1 ]; then
 	run_in_image files/firewall.sh
 fi
 
+if [ "${SHARE_IMAGE}" = 1 ]; then
+	install -m 644 files/pi-setup.service "${ROOTFS_DIR}/etc/systemd/system/"
+	on_chroot <<- 'EOF'
+		systemctl enable pi-setup.service
+		# Made when the packages were installed, so every Pi would have the same ones. The Pi makes new ones.
+		rm -f /etc/ssh/ssh_host_*_key* /etc/ssl/private/ssl-cert-snakeoil.key
+	EOF
+fi
+
 # NetworkManager ignores profiles that others can read, and yours may come from Windows
 chmod 755 "${ROOTFS_DIR}/etc/NetworkManager/system-connections"
 find "${ROOTFS_DIR}/etc/NetworkManager/system-connections" -type f -exec chmod 600 {} +

@@ -1,4 +1,4 @@
-# Without a username and password, nobody gets in
+# Without the username and password of the Pi itself, nobody gets in
 cat > /etc/mosquitto/conf.d/pi-image.conf << EOF
 listener 1883
 allow_anonymous false

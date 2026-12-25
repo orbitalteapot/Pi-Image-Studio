@@ -11,9 +11,9 @@ fi
 for APP in ${CHOSEN_APPS}; do
 	log "Setting up ${APP}"
 	[ ! -f "${APPS}/${APP}.sh" ] || run_in_image "${APPS}/${APP}.sh"
-	[ ! -f "${APPS}/${APP}.password.sh" ] || run_in_image "${APPS}/${APP}.password.sh"
 done
-for APP in ${CHOSEN_APPS}; do
+# In an image for other people, the Pi does this at its first start (first_start.py)
+[ "${SHARE_IMAGE}" = 1 ] || for APP in ${CHOSEN_APPS}; do
 	[ ! -f "${APPS}/${APP}.password.sh" ] || run_in_image "${APPS}/${APP}.password.sh"
 done
 

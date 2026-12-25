@@ -1,0 +1,17 @@
+# For an image that was made for other people: uses what they write in pi-setup.txt on the SD
+# card. Almost everything on the Pi needs sysinit.target, so without a password nothing starts.
+[Unit]
+Description=Set up this Pi with pi-setup.txt
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service systemd-udev-trigger.service plymouth-start.service keyboard-setup.service regenerate_ssh_host_keys.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/pi-image
+ExecStart=/usr/bin/python3 -B -m piimage.first_start
+RemainAfterExit=yes
+
+[Install]
+RequiredBy=sysinit.target
