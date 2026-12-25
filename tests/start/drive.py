@@ -237,7 +237,9 @@ def check(pi: Pi, values: settings.Values, image_size: int) -> list[str]:
     if int(answers["disk"]) <= image_size:
         problems.append("The system wasn't made as large as the SD card.")
     for service in failed:
-        if service in EMULATOR_ONLY:
+        if re.fullmatch(r"session-\w+\.scope", service):
+            pi.say(f"{service} is a login that took too long, because the emulator is slow")
+        elif service in EMULATOR_ONLY:
             pi.say(f"{service} can't work here: {EMULATOR_ONLY[service]}")
         else:
             problems.append(f"The service {service} failed.")

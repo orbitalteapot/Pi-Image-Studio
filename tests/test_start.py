@@ -65,7 +65,7 @@ def talk():
         elif line.startswith("timeout 600 systemctl"):
             address = "" if problem == "network" else "169.254.243.57 fe80::83e2"
             disk = 2.5 if problem == "disk" else 7.4
-            failed = "rpi-eeprom-update.service " + ("nginx.service" if problem == "service" else "")
+            failed = "session-1.scope rpi-eeprom-update.service " + ("nginx.service" if problem == "service" else "")
             say(f"degraded\n<name={name}>\n<addresses={address}>\n<disk={int(disk * 1e9)}>\n<failed={failed}>\n")
         elif line.startswith("journalctl"):
             say("nginx: bad config\n<shown>\n")

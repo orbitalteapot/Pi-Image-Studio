@@ -15,9 +15,8 @@ on:
         type: choice
         options: [arm64, armhf]
       apps:
-        description: Also start every Docker app and log in
-        type: boolean
-        default: false
+        description: Also start these Docker apps and log in (all, or names such as pihole nextcloud)
+        type: string
 
 permissions:
   contents: read
@@ -91,7 +90,9 @@ jobs:
           sudo useradd --non-unique --uid 1000 pi
           # Pi-hole answers the questions of the network itself
           sudo cp /run/systemd/resolve/resolv.conf /run/resolv.conf
-          sudo systemctl disable --now systemd-resolved
+          sudo systemctl mask --now systemd-resolved
           sudo ln -sf /run/resolv.conf /etc/resolv.conf
 
-      - run: sudo python3 tests/start/apps.py
+      - run: sudo xargs python3 tests/start/apps.py <<< "${APPS#all}"
+        env:
+          APPS: ${{ inputs.apps }}

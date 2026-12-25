@@ -50,7 +50,7 @@ def log_in(app: str, password: str) -> int:
     if app == "frigate":
         return ask("https://localhost:8971/api/login", {"user": USER, "password": password})
     if app == "wireguard":
-        return ask("http://localhost:51821/api/session", {"username": USER, "password": password * max(1, -(-12 // len(password))), "remember": False})
+        return ask("http://localhost:51821/api/auth/password", {"username": USER, "password": password * max(1, -(-12 // len(password))), "remember": False})
     if app == "nextcloud":
         login = base64.b64encode(f"{USER}:{password}".encode()).decode()
         return ask(f"http://localhost:8081/remote.php/dav/files/{USER}/", method="PROPFIND", Authorization=f"Basic {login}")
@@ -110,6 +110,16 @@ def try_app(app: str) -> None:
             raise RuntimeError(f"{box['Name'].strip('/')} doesn't keep running")
 
 
+def show(app: str) -> None:
+    """What happened, for the log. The start of it says more than the same line a hundred times."""
+    subprocess.run(["docker", "compose", "ps", "--all"], cwd=COMPOSE / app)
+    for box in containers(app):
+        print(f"--- {box['Name'].strip('/')}, started again {box['RestartCount']} times")
+        lines = subprocess.run(["docker", "logs", box["Id"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace").stdout.splitlines()
+        print("\n".join(lines if len(lines) <= 200 else [*lines[:150], "...", *lines[-50:]]), flush=True)
+    subprocess.run(["ss", "--listening", "--tcp", "--udp", "--numeric", "--processes"])
+
+
 def main() -> int:
     chosen = sys.argv[1:] or [key for key, app in APPS.items() if app.container]
     COMPOSE.mkdir(parents=True, exist_ok=True)
@@ -122,7 +132,7 @@ def main() -> int:
         except (RuntimeError, subprocess.CalledProcessError) as error:
             failed.append(app)
             print(f"{app} DOESN'T WORK: {error}", flush=True)
-            subprocess.run(["docker", "compose", "logs", "--tail", "60"], cwd=COMPOSE / app)
+            show(app)
         # The next one needs the room
         subprocess.run(["docker", "compose", "down", "--volumes", "--rmi", "all"], cwd=COMPOSE / app, capture_output=True)
     print("Didn't work: " + ", ".join(failed) if failed else "All of them work.")
