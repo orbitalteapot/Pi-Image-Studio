@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from PIL import Image
@@ -37,12 +38,8 @@ STUCK = {
 }
 
 # Systemd is ready when it isn't "starting" any more. The < > make the answers easy to find.
-CHECKS = ("timeout 600 systemctl is-system-running --wait; echo \"<name=$(hostname)>\"; echo \"<disk=$(findmnt -bno SIZE /)>\"; "
+CHECKS = ("timeout 600 systemctl is-system-running --wait; echo \"<name=$(hostname)>\"; echo \"<addresses=$(hostname -I)>\"; echo \"<disk=$(findmnt -bno SIZE /)>\"; "
           "echo \"<failed=$(systemctl list-units --state=failed --plain --no-legend --no-pager | cut -d' ' -f1 | tr '\\n' ' ')>\"\n")
-
-# systemd thinks the emulator's network card is a cable between two computers. It doesn't ask for
-# an address then but always takes this one, so the emulated network is built around it.
-ADDRESS = "169.254.243.57"
 
 
 class Failed(Exception):
@@ -65,9 +62,6 @@ class Pi:
         self.recent: list[bytes] = []  # The last few pictures, so that a blinking cursor isn't news
         self.watch_for: tuple[int, int, int] | None = None  # The background of the boot animation
         self.animation = 0  # Pictures of it so far
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            self.ssh_port = free.getsockname()[1]
         for name in ("serial", "control"):
             (work / name).unlink(missing_ok=True)
         with open(results / "emulator.log", "a") as log:
@@ -75,7 +69,9 @@ class Pi:
                 *command,
                 "-chardev", f"socket,id=serial,path={work}/serial,server=on,wait=off,logfile={results}/serial-{number}.log", "-serial", "chardev:serial",
                 "-qmp", f"unix:{work}/control,server=on,wait=off",
-                "-netdev", f"user,id=net,net=169.254.0.0/16,host=169.254.0.2,dns=169.254.0.3,dhcpstart={ADDRESS},hostfwd=tcp:127.0.0.1:{self.ssh_port}-{ADDRESS}:22",
+                # systemd thinks the emulator's network card is a cable between two computers. It chooses an address
+                # itself then, one that starts with 169.254.
+                "-netdev", "user,id=net,net=169.254.0.0/16,host=169.254.0.2,dns=169.254.0.3",
             ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         atexit.register(self.stop)
         self.control = self.connect("control")
@@ -102,7 +98,7 @@ class Pi:
 
     def listen(self) -> None:
         # In a thread, because the emulator stops when nobody reads the serial port
-        with self.serial.makefile("r", encoding="utf-8", errors="replace", newline="") as lines:
+        with suppress(OSError), self.serial.makefile("r", encoding="utf-8", errors="replace", newline="") as lines:
             while letter := lines.read(1):
                 self.text += letter
 
@@ -162,9 +158,19 @@ class Pi:
         self.serial.sendall(text.encode())
         return position
 
+    def wait_for_silence(self) -> None:
+        for _ in range(12):
+            length = len(self.text)
+            time.sleep(5)
+            if length == len(self.text):
+                return
+
     def log_in(self, user: str, password: str) -> bool:
         for _ in range(4):  # A Pi that is still busy starting can be too slow: you get 60 seconds
-            if not (prompt := self.wait(r"[\w-]+ login: ", 60, self.type("\n"))):
+            for _ in range(8):
+                if prompt := self.wait(r"[\w-]+ login: ", 10, self.type("\n")):
+                    break
+            else:
                 continue
             # The question is in the language of the image
             if not self.wait(r"\n[^\n]*: ?$", 60, self.type(user + "\n")):
@@ -175,13 +181,18 @@ class Pi:
                 self.type("echo logged-''in\n")
                 if found := self.wait(rf"logged-in|\n{re.escape(prompt[0])}", 15, position):
                     if found[0] == "logged-in":
+                        self.wait_for_silence()  # What we typed too early gets lost or comes twice
                         return True
                     break
         return False
 
-    def ssh(self, user: str, password: str) -> str:
+    def ssh(self, user: str, password: str, address: str) -> str:
         """The name of the Pi, asked over SSH. Empty if that doesn't work."""
-        command = ["sshpass", "-e", "ssh", "-F", "/dev/null", "-p", str(self.ssh_port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        self.ask("human-monitor-command", **{"command-line": f"hostfwd_add net tcp:127.0.0.1:{port}-{address}:22"})
+        command = ["sshpass", "-e", "ssh", "-F", "/dev/null", "-p", str(port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                    "-o", "PubkeyAuthentication=no", "-o", "ConnectTimeout=60", "-o", "LogLevel=ERROR", f"{user}@127.0.0.1", "hostname"]
         for _ in range(3):
             answer = subprocess.run(["timeout", "180", *command], env=os.environ | {"SSHPASS": password}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -192,7 +203,7 @@ class Pi:
         return ""
 
 
-def check(pi: Pi, values: settings.Values, card: int) -> list[str]:
+def check(pi: Pi, values: settings.Values, image_size: int) -> list[str]:
     """Returns everything that is wrong, as sentences."""
     problems = []
     user, password = values["FIRST_USER_NAME"], values["FIRST_USER_PASS"]
@@ -218,7 +229,7 @@ def check(pi: Pi, values: settings.Values, card: int) -> list[str]:
 
     if answers["name"] != values["TARGET_HOSTNAME"]:
         problems.append(f'The name of the Pi is "{answers["name"]}" instead of "{values["TARGET_HOSTNAME"]}".')
-    if int(answers["disk"]) < card * 0.8:
+    if int(answers["disk"]) <= image_size:
         problems.append("The system wasn't made as large as the SD card.")
     for service in failed:
         if service in EMULATOR_ONLY:
@@ -227,8 +238,11 @@ def check(pi: Pi, values: settings.Values, card: int) -> list[str]:
             problems.append(f"The service {service} failed.")
             pi.wait("<shown>", 120, pi.type(f"journalctl -b --no-pager -n 30 -u '{service}'; echo '<'shown'>'\n"))  # For the log
 
-    if values["ENABLE_SSH"] == "1" and values["PUBKEY_ONLY_SSH"] != "1":
-        if (name := pi.ssh(user, password)) != answers["name"]:
+    # A fixed address doesn't fit in the emulator's network
+    if values["ENABLE_SSH"] == "1" and values["PUBKEY_ONLY_SSH"] != "1" and not values["STATIC_IP"]:
+        if not (address := re.search(r"169\.254\.\d+\.\d+", answers["addresses"])):
+            problems.append("The Pi didn't get an address on the network.")
+        elif (name := pi.ssh(user, password, address[0])) != answers["name"]:
             problems.append(f'SSH gave the wrong answer: "{name}".' if name else "Logging in over SSH with the password didn't work.")
         else:
             pi.say("SSH works")
@@ -245,14 +259,14 @@ def restart(pi: Pi) -> None:
 
 
 def main() -> int:
-    number, card, work, results = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+    number, image_size, work, results = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # So the emulator stops too
     values = settings.load(PROJECT / "config.env").values
     print(f"\nStart {number}", flush=True)
     pi = None
     try:
         pi = Pi(sys.argv[5:], work, results, number)
-        problems = check(pi, values, card)
+        problems = check(pi, values, image_size)
         if not problems and number == 1:
             restart(pi)
     except Failed as problem:

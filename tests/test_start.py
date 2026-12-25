@@ -63,9 +63,10 @@ def talk():
         elif line.startswith("echo logged-"):
             say("logged-in\n")
         elif line.startswith("timeout 600 systemctl"):
-            disk = 3 if problem == "disk" else 7.4
+            address = "" if problem == "network" else "169.254.243.57 fe80::83e2"
+            disk = 2.5 if problem == "disk" else 7.4
             failed = "rpi-eeprom-update.service " + ("nginx.service" if problem == "service" else "")
-            say(f"degraded\n<name={name}>\n<disk={int(disk * 1e9)}>\n<failed={failed}>\n")
+            say(f"degraded\n<name={name}>\n<addresses={address}>\n<disk={int(disk * 1e9)}>\n<failed={failed}>\n")
         elif line.startswith("journalctl"):
             say("nginx: bad config\n<shown>\n")
 
@@ -109,8 +110,8 @@ class StartTest(ProjectTest):
         results.mkdir()
         environment = os.environ | {
             "PROBLEM": problem, "PATH": f"{ssh.parent}:{os.environ['PATH']}", "TARGET_HOSTNAME": "mypi", "FIRST_USER_NAME": "kari", "FIRST_USER_PASS": "p$a 'x",
-            "SPLASH": "orbit", "SPLASH_BACKGROUND": "#0a0c14", "ENABLE_SSH": "1", "PUBKEY_ONLY_SSH": "0"} | settings
-        done = subprocess.run([sys.executable, "-c", FAST, ROOT / "tests/start/drive.py", str(number), str(8 * 1024**3), self.temporary, results, sys.executable, emulator],
+            "SPLASH": "orbit", "SPLASH_BACKGROUND": "#0a0c14", "ENABLE_SSH": "1", "PUBKEY_ONLY_SSH": "0", "STATIC_IP": ""} | settings
+        done = subprocess.run([sys.executable, "-c", FAST, ROOT / "tests/start/drive.py", str(number), str(3 * 10**9), self.temporary, results, sys.executable, emulator],
                               env=environment, capture_output=True, text=True, timeout=120)
         self.assertNotIn("Traceback", done.stderr)
         return done.returncode, done.stderr.strip().partition("\n")[0]
@@ -133,6 +134,7 @@ class StartTest(ProjectTest):
             "name": 'The name of the Pi is "other" instead of "mypi".',
             "disk": "The system wasn't made as large as the SD card.",
             "service": "The service nginx.service failed.",
+            "network": "The Pi didn't get an address on the network.",
             "ssh": "Logging in over SSH with the password didn't work.",
         }.items():
             with self.subTest(problem):

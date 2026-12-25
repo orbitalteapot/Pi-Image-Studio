@@ -1,6 +1,6 @@
 #!/bin/bash
 # Starts a finished image in an emulator and checks that it works: the boot animation, making the
-# system as large as the SD card, logging in, SSH, the name, services that failed, and all of it
+# system as large as the drive, logging in, SSH, the name, services that failed, and all of it
 # again after a restart. Needs Linux. Takes 5 to 15 minutes. The image itself isn't changed.
 #
 #   tests/start/start.sh [IMAGE]
@@ -9,9 +9,9 @@
 # config.env and environment variables, like in the build. Pictures of the screen and everything
 # the Pi said are saved in output/start-test/.
 #
-# The emulator is a Raspberry Pi 3, or a Pi 2 for 32-bit images. It uses the image's own kernel,
-# but it has no graphics chip, Wi-Fi, Bluetooth or internet, and it skips the Pi's firmware, so
-# config.txt isn't tested.
+# The emulator is a Raspberry Pi 3 with the image on a USB drive. It uses the image's own kernel: the
+# 64-bit one, which 32-bit images have too, for the Pi 4. It has no graphics chip, Wi-Fi, Bluetooth
+# or internet, and it skips the Pi's firmware, so config.txt isn't tested.
 set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
@@ -37,7 +37,7 @@ mkdir -p "$results"
 work=$(mktemp -d "${TMPDIR:-/tmp}/start-test.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 
-# A copy on an "SD card" with free space. The emulator only takes sizes like 8, 16 and 32 GB.
+# A copy of the image, with 4 GB of free space behind it like on an SD card
 card=$work/card.img
 case $image in
 	*.xz) xz -dc -T0 "$image" ;;
@@ -45,9 +45,8 @@ case $image in
 	*.zip) unzip -p "$image" '*.img' ;;
 	*) cat "$image" ;;
 esac | dd of="$card" bs=1M iflag=fullblock conv=sparse status=none
-size=$((8 * 1024 ** 3))
-while ((size < $(stat -c %s "$card") * 3 / 2)); do size=$((size * 2)); done
-truncate -s "$size" "$card"
+size=$(stat -c %s "$card")
+truncate -s +4G "$card"
 
 boot=$work/boot
 get() {
@@ -56,26 +55,15 @@ get() {
 
 # Does what the Pi's firmware does: reads the kernel and its options from the boot partition
 prepare() {
-	local kernel initramfs tree node options
+	local file node options
 	rm -rf "$boot"
 	mkdir "$boot"
-	if get kernel7.img 2> /dev/null; then
-		machine=raspi2b kernel=kernel7.img initramfs=initramfs7 tree=bcm2709-rpi-2-b.dtb
-	else
-		machine=raspi3b kernel=kernel8.img initramfs=initramfs8 tree=bcm2710-rpi-3-b.dtb
-		get "$kernel"
-	fi
-	get "$initramfs"
-	get "$tree"
-	get cmdline.txt
+	for file in kernel8.img initramfs8 cmdline.txt bcm2710-rpi-3-b.dtb overlays/disable-bt.dtbo; do
+		get "$file"
+	done
 
-	# The Pi 3 has its good serial port connected to Bluetooth. Take it back, the emulator can't do the other one.
-	if [ "$machine" = raspi3b ]; then
-		get overlays/disable-bt.dtbo
-		fdtoverlay -i "$boot/$tree" -o "$boot/pi.dtb" "$boot/disable-bt.dtbo"
-	else
-		mv "$boot/$tree" "$boot/pi.dtb"
-	fi
+	# The Pi 3 uses its good serial port for Bluetooth. Take it back, because the emulator can't do the other one.
+	fdtoverlay -i "$boot/bcm2710-rpi-3-b.dtb" -o "$boot/pi.dtb" "$boot/disable-bt.dtbo"
 	# The usual driver for USB is too much work for the emulator. Linux has another one, like dtoverlay=dwc2.
 	fdtput -t s "$boot/pi.dtb" /soc/usb@7e980000 compatible brcm,bcm2835-usb
 	fdtput -t s "$boot/pi.dtb" /soc/usb@7e980000 dr_mode host
@@ -86,17 +74,16 @@ prepare() {
 
 	options=(
 		"$(fdtget "$boot/pi.dtb" /chosen bootargs)"
-		"console=ttyAMA0,115200"
 		"$(sed 's/console=serial0,[0-9]*//' "$boot/cmdline.txt")"
+		# After the ones for the screen, so that serious problems are reported here
+		"console=ttyAMA0,115200" systemd.show_status=error
 		# The emulator is slow, so be patient
 		systemd.default_device_timeout_sec=900 systemd.default_timeout_start_sec=900
 		# The emulator restarts as soon as Linux switches on the watchdog
 		watchdog_disarm=0 systemd.watchdog_device=/dev/no-watchdog
-		# Would take hours, because the emulator erases the SD card in tiny steps
-		systemd.mask=fstrim.service
 	)
-	qemu=(qemu-system-aarch64 -M "$machine" -m 1G -display none -no-reboot
-		-kernel "$boot/$kernel" -initrd "$boot/$initramfs" -dtb "$boot/pi.dtb" -append "${options[*]}"
+	qemu=(qemu-system-aarch64 -M raspi3b -m 1G -display none -no-reboot
+		-kernel "$boot/kernel8.img" -initrd "$boot/initramfs8" -dtb "$boot/pi.dtb" -append "${options[*]}"
 		-drive "file=$card,if=none,id=card,format=raw,cache=unsafe" -device "usb-storage,drive=card"
 		-device usb-kbd -device "usb-net,netdev=net")
 }
