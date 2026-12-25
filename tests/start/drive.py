@@ -159,6 +159,7 @@ class Pi:
         return position
 
     def wait_for_silence(self) -> None:
+        """What we type while the Pi is still busy can get lost, or end up in the next question."""
         for _ in range(12):
             length = len(self.text)
             time.sleep(5)
@@ -172,16 +173,20 @@ class Pi:
                     break
             else:
                 continue
-            # The question is in the language of the image
-            if not self.wait(r"\n[^\n]*: ?$", 60, self.type(user + "\n")):
+            self.wait_for_silence()
+            # The question is in the language of the image. Lines with [ are messages from Linux.
+            if not self.wait(r"\n(?!\[)[^\n]*: ?$", 60, self.type(user + "\n")):
                 continue
             position = self.type(password + "\n")
+            asks_again = rf"\n{re.escape(prompt[0])}"
+            if self.wait(asks_again, 10, position):
+                continue
             for _ in range(12):
                 # In two parts, so what we type isn't taken for the answer
                 self.type("echo logged-''in\n")
-                if found := self.wait(rf"logged-in|\n{re.escape(prompt[0])}", 15, position):
+                if found := self.wait(f"logged-in|{asks_again}", 15, position):
                     if found[0] == "logged-in":
-                        self.wait_for_silence()  # What we typed too early gets lost or comes twice
+                        self.wait_for_silence()
                         return True
                     break
         return False

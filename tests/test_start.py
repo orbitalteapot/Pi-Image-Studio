@@ -90,11 +90,12 @@ SSH = """#!/bin/sh
 [ "$SSHPASS" = "p\\$a 'x" ] && [ "$PROBLEM" != ssh ] && echo mypi
 """
 
-# Runs a program with shorter waiting times
+# Runs a program with a clock that goes 20 times as fast
 FAST = """
 import runpy, sys, time
-sleep = time.sleep
+sleep, clock = time.sleep, time.monotonic
 time.sleep = lambda seconds: sleep(seconds / 20)
+time.monotonic = lambda: clock() * 20
 del sys.argv[0]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
