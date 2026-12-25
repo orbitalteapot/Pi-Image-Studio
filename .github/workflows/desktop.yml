@@ -104,7 +104,7 @@ jobs:
             desktop/dist/Pi-Image-Studio-*.deb
           compression-level: 0
           if-no-files-found: error
-          retention-days: 7 # They are large, and a private repository has little room
+          retention-days: 7 # They are large
 
       # Installs the app like a visitor would, and looks at its first screen. Then with the Docker
       # of the computer: on Linux that opens Studio, and on Windows it only runs Windows containers
