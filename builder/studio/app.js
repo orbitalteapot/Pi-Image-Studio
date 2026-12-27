@@ -3,8 +3,10 @@
 import * as build from "./build.js";
 import * as field from "./fields.js";
 import { draw, isMoving, onMotionChange, picturesChanged, setMoving, showMonitor, smallPicture, splashUrl } from "./preview.js";
+import * as kernel from "./kernel.js";
+import { kernelModelsField, kernelPanel, kernelVersionField, osVersionField } from "./kernel-settings.js";
 import * as setups from "./setups.js";
-import { $, api, debounce, h, markCurrent, remember, remembered, toast } from "./tools.js";
+import { $, api, debounce, download, h, markCurrent, remember, remembered, toast } from "./tools.js";
 
 const SECTION_NOTES = { boot: "What the Pi shows while it starts. The preview shows what you get" };
 // Instead of what is usually there, when the image is for other people
@@ -12,7 +14,13 @@ const SHARED_NOTES = {
   login: "Whoever uses the image chooses the password, in the file pi-setup.txt on the SD card",
   network: "Whoever uses the image fills in their own Wi-Fi, in the file pi-setup.txt on the SD card",
 };
-const LAST_BUILD = { done: "Show your finished image", failed: "Show why the build failed" };
+// On the page there is a list to choose from, which needs less explanation than config.env
+const PAGE_HELP = {
+  OS_VERSION: "The newest is best for almost everyone. An older one is for programs that don't work on it yet",
+  KERNEL_VERSION: "Recommended is what Raspberry Pi uses now, also when there is a new one",
+  KERNEL_MODELS: "Every model takes its own time to build",
+};
+const lastBuild = () => ({ done: `Show your finished ${build.isOnlyKernel() ? "kernel" : "image"}`, failed: "Show why the build failed" })[data.build.state] ?? "";
 const CARDS = [8, 16, 32, 64, 128];
 // These mean nothing until the other one is filled in
 const FOLLOWS = {
@@ -136,7 +144,7 @@ function showProblems() {
 
 function jumpTo(name) {
   touched.add(name);
-  if (location.hash === "#build") history.replaceState(null, "", "#settings");
+  if (/^#(build|kernel)/.test(location.hash)) history.replaceState(null, "", "#settings");
   $("problems").hidePopover();
   showPage();
   showProblems();
@@ -157,17 +165,18 @@ function showDock() {
   $("problems-button").textContent = total === 1 ? "1 thing left to do" : `${total} things left to do`;
   $("ready").hidden = Boolean(total);
   $("ready").textContent = running ? "Building" : "Ready to build";
-  $("last-build").hidden = running || !(data.build.state in LAST_BUILD);
-  $("last-build").textContent = LAST_BUILD[data.build.state] ?? "";
+  $("last-build").textContent = lastBuild();
+  $("last-build").hidden = running || !lastBuild();
   $("save").disabled = !canSave();
   $("save").textContent = canSave() ? "Save" : "Saved";
   const label = running ? `Show the build, ${build.progressText()}` : "Build image";
   if ($("go").textContent !== label) $("go").textContent = label;
 }
 
-async function save() {
+/** only is "kernel" when the rest doesn't have to be ready. */
+async function save(only) {
   try {
-    const answer = await api("api/save", { values, version: data.version });
+    const answer = await api("api/save", { values, version: data.version, only });
     data.new = false;
     data.version = answer.version;
     data.notes = [];
@@ -179,24 +188,28 @@ async function save() {
     return true;
   } catch (error) {
     if (!error.problems) return void setups.problem(error);
-    problems = error.problems;
-    for (const name in problems) touched.add(name);
-    jumpTo(Object.keys(problems)[0]);
+    showRefused(error);
   }
+}
+
+function showRefused(error) {
+  problems = error.problems;
+  for (const name in problems) touched.add(name);
+  jumpTo(Object.keys(problems)[0]);
 }
 
 async function saveNow() {
   if (await save()) toast("Saved in config.env.");
 }
 
-async function buildImage() {
+async function buildImage(only) {
   if (build.isRunning()) return void (location.hash = "#build");
   if ($("go").disabled) return; // "Try again" also comes here, and can be pressed twice
   $("toast").classList.remove("shown"); // Undo is too late now
   $("go").disabled = true;
   try {
-    if (await save()) {
-      await build.start();
+    if (await save(only)) {
+      await build.start(only);
       openBuild();
     }
   } catch (error) {
@@ -345,6 +358,9 @@ function makeControl(setting) {
     SPLASH: () => splashField(setting, change),
     WALLPAPER: () => wallpaperField(setting, change),
     APPS: () => field.appsField(setting, change, data.apps),
+    OS_VERSION: () => osVersionField(setting, change),
+    KERNEL_VERSION: () => kernelVersionField(setting, change),
+    KERNEL_MODELS: () => kernelModelsField(setting, change),
     WPA_COUNTRY: () => field.searchField(setting, change, data.countries.map(countryChoice).sort(byLabel)),
     TIMEZONE_DEFAULT: () => field.searchField(setting, change, data.time_zones.map((zone) => ({ value: zone, label: zone.replaceAll("_", " ") }))),
     LOCALE_DEFAULT: () => field.searchField(setting, change, data.locales.map(languageChoice).sort(byLabel)),
@@ -364,11 +380,11 @@ function renderSetting(setting, group) {
   const searched = control.node.className === "search"; // Then "Two-letter code" and the like don't help
   const wide = setting.kind === "list" || ["cards", "themes"].includes(control.node.className) || ["SPLASH", "WALLPAPER"].includes(setting.name);
   const long = setting.kind === "choice" && setting.options.map((option) => option.label).join("").length > 26;
-  const single = ["text", "secret", "bool", "colour"].includes(setting.kind);
+  const single = ["text", "secret", "bool", "colour"].includes(setting.kind) && !control.node.hasAttribute("role");
   const row = h("div", { class: `row ${wide || long ? "wide" : ""} ${setting.kind === "bool" ? "on-off" : ""}`, id: `row-${setting.name}` },
     h("div", { class: "about" },
       setting.kind === "list" ? null : h(single ? "label" : "span", { class: "label", id: `label-${setting.name}`, for: single ? `field-${setting.name}` : null }, setting.label),
-      h("p", { class: "help", id: `help-${setting.name}` }, searched || setting.kind === "list" ? "" : setting.help)),
+      h("p", { class: "help", id: `help-${setting.name}` }, searched || setting.kind === "list" ? "" : PAGE_HELP[setting.name] ?? setting.help)),
     h("div", { class: "control" }, control.node),
     h("p", { class: "problem", id: `problem-${setting.name}` }));
   if (setting.help.includes("<")) {
@@ -379,6 +395,8 @@ function renderSetting(setting, group) {
   settings.set(setting.name, { setting, group, row, control });
   return row;
 }
+
+let ownKernel; // The part of its section that isn't a setting
 
 let current;
 /** Marks where you are, and shows what belongs there in the preview. */
@@ -408,7 +426,9 @@ function renderSections() {
     const section = h("section", { id: `section-${group.key}`, "data-group": group.key, tabindex: "-1", "aria-labelledby": `title-${group.key}` },
       h("h2", { id: `title-${group.key}` }, group.label), h("p", { class: "lead", id: `lead-${group.key}` }, SECTION_NOTES[group.key] ?? group.help),
       rows,
+      group.key === "kernel" && (ownKernel = kernelPanel({ values: () => values, build: () => buildImage("kernel"), isBusy: build.isRunning })).node,
       advanced.length ? folded : null);
+    if (group.key === "kernel") refreshers.push(ownKernel.show);
     if (group.key in SHARED_NOTES) refreshers.push(() => {
       $(`lead-${group.key}`).textContent = isShared() ? SHARED_NOTES[group.key] : group.help;
       rows.hidden = !usual.some(isShown);
@@ -459,9 +479,7 @@ function placeBench(narrow) {
 function exportSettings() {
   const secret = (name) => settings.get(name).setting.kind === "secret";
   const content = Object.fromEntries(Object.entries(values).filter(([name]) => !secret(name)));
-  const link = h("a", { href: URL.createObjectURL(new Blob([`${JSON.stringify(content, null, 2)}\n`], { type: "application/json" })), download: `${values.TARGET_HOSTNAME || "pi"}-settings.json` });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  download(`${values.TARGET_HOSTNAME || "pi"}-settings.json`, `${JSON.stringify(content, null, 2)}\n`, "application/json");
 }
 
 async function importSettings(file) {
@@ -482,17 +500,29 @@ function showAppearance(name) {
 
 // ---- Pages ----
 
-let onBuildPage = null;
+let onPage = null;
 function showPage() {
-  const building = location.hash === "#build" && data.build.state !== "idle";
-  if (location.hash === "#build" && !building) history.replaceState(null, "", "#settings");
-  $("settings").hidden = $("dock").hidden = building;
-  $("build").hidden = !building;
-  if (building === onBuildPage) return;
-  if (onBuildPage !== null || building) scrollTo({ top: 0, behavior: "instant" });
-  onBuildPage = building;
-  if (building) build.shown();
+  const before = onPage;
+  onPage = /^#(build|kernel)(?=$|\/)/.exec(location.hash)?.[1] ?? "settings";
+  if ((onPage === "build" && data.build.state === "idle") || (onPage === "kernel" && values.KERNEL !== "custom")) {
+    history.replaceState(null, "", "#settings");
+    onPage = "settings";
+  }
+  $("dock").hidden = onPage !== "settings";
+  for (const name of ["settings", "build", "kernel"]) $(name).hidden = name !== onPage;
+  if (onPage === before) {
+    if (onPage === "kernel") kernel.show(false);
+    return;
+  }
+  if (before !== null || onPage !== "settings") scrollTo({ top: 0, behavior: "instant" });
+  if (onPage === "build") build.shown();
+  else if (onPage === "kernel") kernel.show(true);
   else if (!build.isRunning()) document.title = "Pi Image Studio";
+  if (before === "kernel" && onPage === "settings") {
+    $("section-kernel").scrollIntoView({ behavior: "instant" });
+    $("section-kernel").focus({ preventScroll: true });
+    ownKernel.again();
+  }
 }
 
 async function open() {
@@ -526,6 +556,7 @@ async function open() {
   chooseView("boot");
   refresh();
 
+  kernel.setUp({ values: () => values, problems: showRefused, elsewhere: setups.problem });
   setups.setUp(data, {
     unsaved: () => (isDirty() || data.new ? values : undefined),
     settled: () => { saved = JSON.stringify(values); },
@@ -533,7 +564,7 @@ async function open() {
     save: saveNow,
     nameThisPi: () => jumpTo("TARGET_HOSTNAME"),
   });
-  build.setUp(data.apps, buildImage, (state) => { data.build.state = state; showDock(); });
+  build.setUp(data.apps, buildImage, (state) => { data.build.state = state; showDock(); ownKernel.show(); });
   // You may have closed the page during the build, and come back for the result
   if (["running", "done", "failed"].includes(data.build.state) && !location.hash) history.replaceState(null, "", "#build");
   if (data.build.state !== "idle") build.follow();
@@ -548,7 +579,7 @@ for (const input of document.querySelectorAll("[name=appearance]")) {
 }
 for (const input of document.querySelectorAll("[name=view]")) input.addEventListener("change", showPreview);
 $("save").addEventListener("click", saveNow);
-$("go").addEventListener("click", buildImage);
+$("go").addEventListener("click", () => buildImage());
 $("export").addEventListener("click", () => { $("menu").hidePopover(); exportSettings(); });
 $("import").addEventListener("click", () => { $("menu").hidePopover(); $("import-file").click(); });
 $("import-file").addEventListener("change", ({ target }) => { if (target.files[0]) importSettings(target.files[0]); target.value = ""; });

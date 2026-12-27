@@ -38,6 +38,10 @@ const ICONS = {
   add: "M8 3v10M3 8h10",
   copy: "M6 5.5h7v8H6zM10 5.5v-3H3v8h3",
   edit: "M3 13l.6-2.8L10.8 3l2.2 2.2-7.2 7.2zM9.3 4.5l2.2 2.2",
+  search: "M7 12.2A5.2 5.2 0 1 0 7 1.8a5.2 5.2 0 0 0 0 10.4zM10.8 10.8L14 14",
+  next: "M6 3.5l4.5 4.5L6 12.5",
+  down: "M4 6l4 4 4-4",
+  lock: "M4 7.5h8v6H4zM5.6 7.5V5a2.4 2.4 0 0 1 4.8 0v2.5",
   bin: "M3 4.5h10M6.2 4.5V3h3.6v1.5M4.3 4.5l.6 8.5h6.2l.6-8.5M6.8 7v3.8M9.2 7v3.8",
 };
 
@@ -76,6 +80,13 @@ export function debounce(action, wait) {
     clearTimeout(timer);
     timer = setTimeout(() => action(...args), wait);
   };
+}
+
+/** Gives the user a file. */
+export function download(name, text, type) {
+  const link = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 let toastTimer;
