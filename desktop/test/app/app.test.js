@@ -162,9 +162,10 @@ test("settings that aren't saved are still there when another program has taken 
   await until(() => page.evaluate(() => heard.length));
   await it.mode("stopped");
   await it.stopStudio();
-  await it.title("Docker isn't running");
-  const asked = [], other = http.createServer((request, response) => { asked.push(request.url); response.writeHead(404).end(); }).listen(8180, "127.0.0.1");
+  const asked = [], other = http.createServer((request, response) => { asked.push(request); response.writeHead(404).end(); });
   t.after(() => { other.closeAllConnections(); other.close(); });
+  await until(() => new Promise((resolve) => { other.once("error", () => resolve(false)).listen(8180, "127.0.0.1", () => resolve(true)); }), "the port is taken");
+  await it.title("Docker isn't running");
   await sleep(4000); // The page tries again every three seconds
   await page.evaluate(() => { heard.length = 0; });
   await it.mode("ready");
@@ -173,7 +174,7 @@ test("settings that aren't saved are still there when another program has taken 
   assert.ok((await it.calls()).includes("the container has started on 8181"));
   await until(() => page.evaluate(() => heard.length), "the page hears Studio again");
   assert.match(await page.evaluate(async () => (await fetch("/api/save", { method: "POST" })).text()), /Studio/);
-  assert.deepEqual(asked.filter((url) => url !== "/"), [], "the other program gets nothing from the page");
+  assert.deepEqual(asked.filter((request) => request.headers["user-agent"]).map((request) => request.url), [], "the other program gets nothing from the page");
 });
 
 test("uses another port when the first one is taken", async (t) => {
@@ -273,7 +274,7 @@ test("tells about a new version, but not during a build and not twice", async (t
   await it.start.locator("#update", { hasText: "Pi Image Studio 2.10.0 is here. Choose your own kernel · <img src=x onerror=alert(1)> is only text" }).waitFor();
   await it.picture("update");
   assert.equal(asked.length, 1);
-  assert.equal(asked[0]["user-agent"], "Pi-Image-Studio");
+  assert.deepEqual([asked[0]["user-agent"], asked[0]["accept-language"]], ["Pi-Image-Studio", "en"]);
   assert.deepEqual([asked[0].cookie, asked[0].referer, asked[0].origin], [undefined, undefined, undefined]);
   it.says({ type: "started" });
   await it.start.locator("#update").waitFor({ state: "hidden" });

@@ -21,7 +21,7 @@ export function isNewer(version, than) {
   return mine.length > other.length;
 }
 
-/** The first points under "What's new", as plain text. */
+/** The first sentence of the first points under "What's new", as plain text. */
 export function newsIn(notes) {
   const found = [];
   let inside = false;
@@ -30,7 +30,7 @@ export function newsIn(notes) {
     const point = inside && /^\s*[-*] +(.*)/.exec(line)?.[1];
     if (!point) continue;
     // \p{C} also has the characters that turn text around
-    const text = point.replace(/\[([^[\]]*)\]\([^()]*\)/g, "$1").replace(/\*\*|`/g, "").replace(/[\p{C}\s]+/gu, " ").trim();
+    const text = point.replace(/\[([^[\]]*)\]\([^()]*\)/g, "$1").replace(/\*\*|`/g, "").replace(/[\p{C}\s]+/gu, " ").trim().split(". ")[0].replace(/\.$/, "");
     if (text) found.push(text.length > 120 ? `${text.slice(0, 119).trimEnd()}…` : text);
   }
   return found.slice(0, 4);
@@ -50,7 +50,7 @@ export function newest(releases, current) {
 /** Throws when there is no internet. PI_STUDIO_RELEASES is another address to ask, for tests. */
 export async function lookForUpdate(fetch, current) {
   const answer = await fetch(process.env.PI_STUDIO_RELEASES ?? RELEASES, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "Pi-Image-Studio" }, credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(20_000) });
+    headers: { Accept: "application/vnd.github+json", "Accept-Language": "en", "User-Agent": "Pi-Image-Studio" }, credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(20_000) });
   if (!answer.ok) throw new Error(`GitHub answered with ${answer.status}`);
   const parts = [];
   let size = 0;

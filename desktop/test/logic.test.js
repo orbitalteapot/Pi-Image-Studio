@@ -156,7 +156,7 @@ test("finds the newest version of the app between the images", () => {
 });
 
 test("shows what is new as short, plain text", async () => {
-  const notes = "Intro\n- not this\n\n## What’s new in 1.1\r\n\r\n- **Your own** `kernel`, see [the page](https://example.com/a)\r\n* two\n  - \u202eevil\u0007 text\n-no\n\n## Download\n- nor this";
+  const notes = "Intro\n- not this\n\n## What’s new in 1.1\r\n\r\n- **Your own** `kernel`, see [the page](https://example.com/a). It has 1.5 more\r\n* two.\n  - \u202eevil\u0007 text\n-no\n\n## Download\n- nor this";
   assert.deepEqual(newsIn(notes), ["Your own kernel, see the page", "two", "evil text"]);
   assert.deepEqual(newsIn(undefined), []);
   assert.deepEqual(newsIn({}), []);

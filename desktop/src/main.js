@@ -173,11 +173,8 @@ async function fail(output) {
  * and what it remembers stay when that is another one. Without a port it reaches nothing, because by then the
  * port can belong to another program.
  */
-async function connectPage(to = 1) {
-  const pages = session.fromPartition("persist:studio");
-  await pages.setProxy(to === FIRST_PORT ? { mode: "direct" } : { mode: "fixed_servers", proxyRules: `http=127.0.0.1:${to}`, proxyBypassRules: "<-loopback>" });
-  await pages.closeAllConnections();
-}
+const connectPage = (to = 1) => session.fromPartition("persist:studio").setProxy(to === FIRST_PORT ? { mode: "direct" }
+  : { mode: "fixed_servers", proxyRules: `http=127.0.0.1:${to}`, proxyBypassRules: "<-loopback>" });
 
 async function enter(at, signal) {
   if (signal.aborted) return;
@@ -278,6 +275,7 @@ function follow() {
   let last = 0, opened = null, failures = 0, what = "image", close = () => {}, timer;
   const connect = () => {
     close = listen(port, (event) => {
+      if (failures) connectPage(port);
       failures = 0;
       last = event.id ?? last;
       if (event.type === "hello") {
@@ -292,6 +290,7 @@ function follow() {
         if (event.at > opened && event.type !== "stopped") tell(event.type, made?.kernel ? "kernel" : what);
       }
     }, () => {
+      if (!failures) connectPage(); // Until it's clear that this is still Studio
       if (++failures > 5) lost();
       else timer = setTimeout(connect, 1000);
     }, last);
