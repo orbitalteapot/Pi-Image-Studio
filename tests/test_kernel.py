@@ -550,7 +550,7 @@ class Building(KernelTest):
     def test_full_disk(self):
         self.free = 9
         self.build()
-        self.assertIn("Docker has 9 GB of free disk space. Your own kernel may need about 16 GB.", self.of("note"))
+        self.assertIn("Docker has 9 GB of free disk space. Your own kernel may need about 11 GB.", self.of("note"))
 
     def test_only_the_kernel(self):
         self.values = settings.defaults()
@@ -595,6 +595,8 @@ class Package(KernelTest):
         subprocess.run(["dpkg-deb", "--build", work, made], check=True, capture_output=True)
         result = kernel.finish_package(made, self.work, kernel.Target("v8", "Pi 4", "arm64"), kernel.Job(self.events.append))
         self.assertEqual([path.name for path in self.work.iterdir()], [made.name])
+        files = subprocess.run(["dpkg-deb", "--contents", result], check=True, capture_output=True, text=True).stdout
+        self.assertRegex(files, r"-rw-r--r-- root/root .* ./usr/lib/linux-image-6.18.70-studio-rpi-v8/overlays/README\n")
         fields = subprocess.run(["dpkg-deb", "--field", result, "Package", "Provides", "Conflicts", "Replaces", "Description"], check=True, capture_output=True, text=True).stdout
         self.assertEqual(fields, f"Package: {name}\nProvides: linux-image-studio-rpi-v8, wireguard-modules (= 1.0.0)\n"
                          "Conflicts: linux-image-studio-rpi-v8, linux-image-rpi-v8\nReplaces: linux-image-studio-rpi-v8\nDescription: Linux\n long\n")

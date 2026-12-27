@@ -947,7 +947,7 @@ class Kernels:
         job = Job(lambda event: emit({"type": "log", "line": event["label"]} if event["type"] == "step" else event), log)
         emit({"type": "step", "key": "kernel-source"})
         folders = {target: place("build", target.folder, "linux") for target in self.missing}
-        needed = 4 * (not place("linux/.git/studio.json").exists()) + sum(6 for folder in folders.values() if not folder.exists())
+        needed = 3 * (not place("linux/.git/studio.json").exists()) + sum(4 for folder in folders.values() if not folder.exists())
         if (free := shutil.disk_usage(build.WORK).free // 1024**3) < needed:
             emit({"type": "note", "text": f"Docker has {free} GB of free disk space. Your own kernel may need about {needed} GB."})
         get_tools(job, self.values["APT_PROXY"])
@@ -1032,6 +1032,11 @@ def finish_package(source: Path, folder: Path, target: Target, job: Job) -> Path
     for name, more in (("postinst", AFTER_INSTALL), ("postrm", AFTER_REMOVE)):
         script = work / "DEBIAN" / name
         script.write_text(re.sub(r"(?m)^exit 0\s*\Z", "", script.read_text()) + more.format(key=target.key, version=version))
+    # Raspberry Pi's scripts stop without this file, and Linux doesn't put it in its package by itself
+    overlays, readme = work / f"usr/lib/linux-image-{version}/overlays", place("linux/arch/arm/boot/dts/overlays/README")
+    overlays.mkdir(parents=True, exist_ok=True)
+    (overlays / "README").write_bytes(readme.read_bytes() if readme.exists() else b"")
+    (overlays / "README").chmod(0o644)
     result = folder / source.name
     job.run("dpkg-deb", "--root-owner-group", "--build", work, folder / "new.partial", failed=failed)
     (folder / "new.partial").replace(result)
