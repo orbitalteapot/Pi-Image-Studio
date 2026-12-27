@@ -158,8 +158,9 @@ class Job:
 
 
 def tidy_environment(**more: str) -> dict[str, str]:
-    """Without the settings, because they may be secret and these programs write files."""
-    kept = {name: value for name, value in os.environ.items() if name not in SETTINGS and not re.match("KBUILD|KCONFIG|CONFIG_|MAKE|MFLAGS|CCACHE", name)}
+    """Without the settings, because they may be secret and these programs write files. And without what
+    can differ between Studio and the terminal, because then ccache wouldn't find anything."""
+    kept = {name: value for name, value in os.environ.items() if name not in SETTINGS and not re.match("KBUILD|KCONFIG|CONFIG_|MAKE|MFLAGS|CCACHE|LANG|LC_", name)}
     return kept | {"LC_ALL": "C.UTF-8", "GIT_TERMINAL_PROMPT": "0"} | more
 
 
@@ -985,13 +986,23 @@ def processors() -> int:
     return max(1, min(len(os.sched_getaffinity(0)), memory + 1))
 
 
-# Added to what the package does after it's installed. $1 is the version of Linux, $2 the model.
+# Added to what the package does after it's installed
 AFTER_INSTALL = """\
 newest="$(find /boot -maxdepth 1 -name "vmlinuz-*-rpi-{key}" | sort -V | tail -n 1)"
 if [ "$1" = configure ] && [ "$newest" != "/boot/vmlinuz-{version}" ]; then
 	echo "Your Pi keeps using the kernel ${{newest#/boot/vmlinuz-}}, because its version is higher. To use this one:"
 	echo "  sudo apt purge linux-image-${{newest#/boot/vmlinuz-}}"
 	echo "  sudo dpkg-reconfigure linux-image-{version}"
+fi
+exit 0
+"""
+
+# And after it's removed. Raspberry Pi's scripts leave a kernel without drivers in the boot folder when
+# there is still another one, so that one gets its place back.
+AFTER_REMOVE = """\
+newest="$(find /boot -maxdepth 1 -name "vmlinuz-*-rpi-{key}" | sort -V | tail -n 1)"
+if [ "$1" = remove ] && [ -n "$newest" ] && [ -d /etc/kernel/postinst.d ]; then
+	DEB_MAINT_PARAMS=configure run-parts --arg="${{newest#/boot/vmlinuz-}}" --arg="$newest" /etc/kernel/postinst.d
 fi
 exit 0
 """
@@ -1003,7 +1014,7 @@ def finish_package(source: Path, folder: Path, target: Target, job: Job) -> Path
     shutil.rmtree(work, ignore_errors=True)
     failed = "The package with the kernel couldn't be made."
     job.run("dpkg-deb", "--raw-extract", source, work, failed=failed)
-    control, script = work / "DEBIAN/control", work / "DEBIAN/postinst"
+    control = work / "DEBIAN/control"
     version = source.name.removeprefix("linux-image-").split("_")[0]
     settings = (work / f"boot/config-{version}").read_text(errors="replace")
     studio = f"linux-image-studio-rpi-{target.key}"
@@ -1018,7 +1029,9 @@ def finish_package(source: Path, folder: Path, target: Target, job: Job) -> Path
     at = next(number for number, line in enumerate(lines) if line.startswith("Description:"))
     lines[at:at] = [f"{name}: {value}" for name, value in fields.items()]
     control.write_text("\n".join(lines) + "\n")
-    script.write_text(re.sub(r"(?m)^exit 0\s*\Z", "", script.read_text()) + AFTER_INSTALL.format(key=target.key, version=version))
+    for name, more in (("postinst", AFTER_INSTALL), ("postrm", AFTER_REMOVE)):
+        script = work / "DEBIAN" / name
+        script.write_text(re.sub(r"(?m)^exit 0\s*\Z", "", script.read_text()) + more.format(key=target.key, version=version))
     result = folder / source.name
     job.run("dpkg-deb", "--root-owner-group", "--build", work, folder / "new.partial", failed=failed)
     (folder / "new.partial").replace(result)

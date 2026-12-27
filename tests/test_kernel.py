@@ -296,10 +296,10 @@ class Running(KernelTest):
             self.assertIn(") Z ", Path("/proc", pid.read_text().strip(), "stat").read_text())
 
     def test_settings_stay_secret(self):
-        with mock.patch.dict(os.environ, {"WPA_PASSWORD": "secret", "HTTPS_PROXY": "http://proxy", "MAKEFLAGS": "-n", "KBUILD_OUTPUT": "/x"}):
+        with mock.patch.dict(os.environ, {"WPA_PASSWORD": "secret", "HTTPS_PROXY": "http://proxy", "MAKEFLAGS": "-n", "KBUILD_OUTPUT": "/x", "LC_CTYPE": "x"}):
             found = kernel.tidy_environment(A="b")
         self.assertEqual((found["HTTPS_PROXY"], found["A"]), ("http://proxy", "b"))
-        self.assertFalse(found.keys() & {"WPA_PASSWORD", "MAKEFLAGS", "KBUILD_OUTPUT"})
+        self.assertFalse(found.keys() & {"WPA_PASSWORD", "MAKEFLAGS", "KBUILD_OUTPUT", "LC_CTYPE"})
 
     def test_one_at_a_time(self):
         for purpose, message in (("menu", "are open in Studio"), ("build", "A kernel is being built")):
@@ -587,8 +587,9 @@ class Package(KernelTest):
             (work / folder).mkdir(parents=True)
         (work / f"boot/config-{name.removeprefix('linux-image-')}").write_text("CONFIG_WIREGUARD=m\n")
         (work / "DEBIAN/control").write_text(f"Package: {name}\nVersion: 6.18.70-1\nArchitecture: arm64\nMaintainer: x <x@y>\nDescription: Linux\n long\n")
-        (work / "DEBIAN/postinst").write_text("#!/bin/sh\nset -e\necho first\n\nexit 0\n")
-        (work / "DEBIAN/postinst").chmod(0o755)
+        for script in ("postinst", "postrm"):
+            (work / "DEBIAN" / script).write_text("#!/bin/sh\nset -e\necho first\n\nexit 0\n")
+            (work / "DEBIAN" / script).chmod(0o755)
         (self.temporary / "made").mkdir()
         made = self.temporary / f"made/{name}_6.18.70-1_arm64.deb"
         subprocess.run(["dpkg-deb", "--build", work, made], check=True, capture_output=True)
@@ -599,10 +600,11 @@ class Package(KernelTest):
                          "Conflicts: linux-image-studio-rpi-v8, linux-image-rpi-v8\nReplaces: linux-image-studio-rpi-v8\nDescription: Linux\n long\n")
         out = self.temporary / "out"
         subprocess.run(["dpkg-deb", "--control", result, out], check=True)
-        script = (out / "postinst").read_text()
-        self.assertEqual(script.count("exit 0"), 1)
-        self.assertIn("vmlinuz-*-rpi-v8", script)
-        subprocess.run(["sh", "-n", out / "postinst"], check=True)
+        for script in ("postinst", "postrm"):
+            text = (out / script).read_text()
+            self.assertEqual((text.count("exit 0"), text.count("echo first")), (1, 1))
+            self.assertIn("vmlinuz-*-rpi-v8", text)
+            subprocess.run(["sh", "-n", out / script], check=True)
 
 
 if __name__ == "__main__":
