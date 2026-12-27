@@ -55,7 +55,7 @@ class Building(ProjectTest):
             (self.pigen / f"arm64/stage{number}").mkdir(parents=True)
             (self.pigen / f"arm64/stage{number}/prerun.sh").touch()
         self.pigen_does(":")
-        for name, value in (("make_ready", mock.Mock()), ("WORK", self.work), ("PIGEN", self.pigen), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
+        for name, value in (("make_ready", mock.Mock()), ("GIGABYTES", dict.fromkeys(build.GIGABYTES, 0)), ("WORK", self.work), ("PIGEN", self.pigen), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
                             ("prepare", lambda values, project, out: out.mkdir())):
             patch = mock.patch.object(build, name, value)
             patch.start()
