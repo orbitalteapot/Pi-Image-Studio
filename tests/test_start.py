@@ -66,7 +66,7 @@ def talk():
             address = "" if problem == "network" else "169.254.243.57 fe80::83e2"
             disk = 2.5 if problem == "disk" else 7.4
             failed = "session-1.scope rpi-eeprom-update.service " + ("nginx.service" if problem == "service" else "")
-            say(f"degraded\n<name={name}>\n<addresses={address}>\n<disk={int(disk * 1e9)}>\n<failed={failed}>\n")
+            say(f"degraded\n<name={name}>\n<kernel=6.18.70-studio-rpi-v8>\n<addresses={address}>\n<disk={int(disk * 1e9)}>\n<failed={failed}>\n")
         elif line.startswith("journalctl"):
             say("nginx: bad config\n<shown>\n")
 
@@ -120,6 +120,14 @@ class StartTest(ProjectTest):
     def test_good_image(self) -> None:
         self.assertEqual(self.start(), (0, ""))
         self.assertTrue(list((self.temporary / "results").glob("screen-1-*.png")))
+
+    def test_own_kernel(self) -> None:
+        self.assertEqual(self.start(KERNEL="custom", KERNEL_MODELS="2712"), (0, ""))  # For a Pi 5, so not tested here
+        for made, answer in (("6.18.70-studio-rpi-v8", (0, "")), ("6.18.71-studio-rpi-v8", (1, "The Pi runs the kernel 6.18.70-studio-rpi-v8, and not the one you made: 6.18.71-studio-rpi-v8."))):
+            self.setUp()
+            (self.temporary / "kernel").mkdir()
+            (self.temporary / f"kernel/linux-image-{made}_6.18.70-1_arm64.deb").touch()
+            self.assertEqual(self.start(KERNEL="custom", KERNEL_MODELS="v8 2712"), answer)
 
     def test_second_start(self) -> None:
         self.assertEqual(self.start(number=2), (0, ""))

@@ -9,6 +9,18 @@ SKEL=/etc/skel
 PANEL=/etc/xdg/wf-panel-pi/wf-panel-pi.ini
 GREETER=/etc/lightdm/pi-greeter.conf
 
+# Another version of Raspberry Pi OS can have a desktop that is made in another way. Then it's better
+# to keep all of Raspberry Pi's own look than to change half of it.
+for FILE in $PANEL $GREETER /etc/xdg/{labwc/rc.xml,labwc-greeter/rc.xml,openbox/rpd-rc.xml,lxsession/rpd-x/desktop.conf,lxpanel-pi/panels/panel} \
+	/etc/xdg/{pcmanfm/default/desktop-items-0.conf,qt6ct/qt6ct.conf,qt6ct/colors/pixtrix.conf,qt6ct/colors/pixonyx.conf} /etc/xsettingsd/xsettingsd.conf; do
+	if [ ! -e "$FILE" ]; then
+		echo "There is no $FILE, so the desktop keeps Raspberry Pi's own look"
+		# About Raspberry Pi OS 12 and older, packages.py told so before the build
+		[ ! -d /etc/xdg/qt6ct ] || date +"[%T] Note: The desktop has changed since this project was tested, so it keeps Raspberry Pi's own look."
+		exit 0
+	fi
+done
+
 # ini FILE SECTION KEY VALUE: sets one key and leaves the rest of the file alone
 ini() {
 	python3 - "$@" << 'PY'

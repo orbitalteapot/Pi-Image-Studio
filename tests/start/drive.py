@@ -38,7 +38,7 @@ STUCK = {
 }
 
 # Systemd is ready when it isn't "starting" any more. The < > make the answers easy to find.
-CHECKS = ("timeout 600 systemctl is-system-running --wait; echo \"<name=$(hostname)>\"; echo \"<addresses=$(hostname -I)>\"; echo \"<disk=$(findmnt -bno SIZE /)>\"; "
+CHECKS = ("timeout 600 systemctl is-system-running --wait; echo \"<name=$(hostname)>\"; echo \"<kernel=$(uname -r)>\"; echo \"<addresses=$(hostname -I)>\"; echo \"<disk=$(findmnt -bno SIZE /)>\"; "
           "echo \"<failed=$(systemctl list-units --state=failed --plain --no-legend --no-pager | cut -d' ' -f1 | tr '\\n' ' ')>\"\n")
 
 
@@ -208,6 +208,11 @@ class Pi:
         return ""
 
 
+def own_kernels(folder: Path) -> list[str]:
+    """The versions of the kernels that the build made, from the names of their packages: linux-image-6.18.70-studio-rpi-v8_1_arm64.deb"""
+    return [path.name.removeprefix("linux-image-").split("_")[0] for path in sorted(folder.glob("linux-image-*.deb"))]
+
+
 def check(pi: Pi, values: settings.Values, image_size: int) -> list[str]:
     """Returns everything that is wrong, as sentences."""
     problems = []
@@ -230,10 +235,14 @@ def check(pi: Pi, values: settings.Values, image_size: int) -> list[str]:
         raise Failed("The Pi didn't answer any more after logging in.")
     answers = dict(re.findall(r"<(\w+)=([^$<>]*)>", pi.text[position:]))
     failed = answers["failed"].split()
-    pi.say(f"Name: {answers['name']}. System: {int(answers['disk']) / 1e9:.1f} GB. Failed services: {', '.join(failed) or 'none'}")
+    pi.say(f"Name: {answers['name']}. Kernel: {answers['kernel']}. System: {int(answers['disk']) / 1e9:.1f} GB. Failed services: {', '.join(failed) or 'none'}")
 
     if answers["name"] != values["TARGET_HOSTNAME"]:
         problems.append(f'The name of the Pi is "{answers["name"]}" instead of "{values["TARGET_HOSTNAME"]}".')
+    if values["KERNEL"] == "custom" and "v8" not in (settings.split_list(values["KERNEL_MODELS"]) or ["v8"]):
+        pi.say("Your own kernel isn't tested: it's for another model than the emulator")
+    elif values["KERNEL"] == "custom" and answers["kernel"] not in (own := own_kernels(pi.results.parent / "kernel")):  # Next to output/start-test
+        problems.append(f'The Pi runs the kernel {answers["kernel"]}, and not the one you made: {", ".join(own) or "there is none in output/kernel"}.')
     if int(answers["disk"]) <= image_size:
         problems.append("The system wasn't made as large as the SD card.")
     for service in failed:

@@ -1,6 +1,7 @@
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -14,10 +15,12 @@ from unittest import mock
 from support import ROOT, ProjectTest, values
 
 from piimage import build
+from piimage.build import make_ready
 from piimage.start_page import write_start_page
 
 # Behaves like pi-gen's build.sh, without making a system
 PIGEN = r"""#!/bin/bash -e
+export RELEASE=${RELEASE:-trixie} # Don't forget to update stage0/prerun.sh
 echo "[12:00:00] Begin /pi-gen/arm64"
 for stage in $STAGE_LIST "$PWD/export-image"; do
 	echo "[12:00:0$((++n))] Begin $stage"
@@ -52,7 +55,7 @@ class Building(ProjectTest):
             (self.pigen / f"arm64/stage{number}").mkdir(parents=True)
             (self.pigen / f"arm64/stage{number}/prerun.sh").touch()
         self.pigen_does(":")
-        for name, value in (("WORK", self.work), ("PIGEN", self.pigen), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
+        for name, value in (("make_ready", mock.Mock()), ("WORK", self.work), ("PIGEN", self.pigen), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
                             ("prepare", lambda values, project, out: out.mkdir())):
             patch = mock.patch.object(build, name, value)
             patch.start()
@@ -205,6 +208,98 @@ class Building(ProjectTest):
                 self.assertIn(says, [event["line"] for event in self.of("log")])
                 self.assertIn(which, self.of("note")[0]["text"])
                 shutil.rmtree(self.work / "pi-gen", ignore_errors=True)
+
+    def test_versions_of_the_system(self):
+        """Raspberry Pi moves to a new Debian: the old one gets a branch with its name."""
+        upstream = self.temporary / "upstream"
+
+        def git(*command: str) -> None:
+            who = ("-c", "user.name=test", "-c", "user.email=test@example.com")
+            subprocess.run(["git", "-C", upstream, *who, *command], check=True, capture_output=True)
+
+        def publish(branch: str, codename: str, tag: str = "") -> None:
+            git("checkout", "-B", branch)
+            shutil.copytree(self.pigen / "arm64", upstream, dirs_exist_ok=True)
+            script = upstream / "build.sh"
+            script.write_text(script.read_text().replace(":-trixie}", f":-{codename}}}").replace("EXTRA", ""))
+            git("add", "--all")
+            git("commit", "--allow-empty", "--message", codename)
+            if tag:
+                git("tag", f"{tag}-raspios-{codename}-arm64")
+
+        def made() -> str:
+            return re.search("this is (.*)", "\n".join(event["line"] for event in self.of("log")))[1]
+
+        upstream.mkdir()
+        git("init")
+        self.pigen_does('echo "this is $RELEASE"')
+        publish("bullseye-arm64", "bullseye", "2021-10-30")
+        publish("bookworm-arm64", "bookworm", "2023-10-10")
+        publish("arm64", "trixie", "2025-10-01")
+        publish("someones-patch-arm64", "trixie")
+        with mock.patch.object(build, "PIGEN_URL", str(upstream)), mock.patch.object(build.packages, "available", return_value=None):
+            self.assertEqual(build.os_versions("arm64"), {"newest": "trixie", "older": ["bookworm"], "fresh": True})
+            for version, result in (("trixie", "trixie"), ("bookworm", "bookworm"), ("newest", "trixie")):
+                self.build(PIGEN_VERSION="newest", OS_VERSION=version)
+                self.assertEqual(made(), result)
+                self.assertEqual(self.of("note"), [])
+            with self.assertRaisesRegex(build.BuildError, '"forky".*newest, which is trixie now, or bookworm'):
+                self.build(OS_VERSION="forky")
+
+            publish("trixie-arm64", "trixie")
+            publish("arm64", "forky", "2027-10-01")
+            for version, result in (("trixie", "trixie"), ("forky", "forky")):
+                self.build(OS_VERSION=version)  # "tested" is only for the newest
+                self.assertEqual(made(), result)
+            self.build(PIGEN_VERSION="newest")
+            self.assertEqual(made(), "forky")
+            self.assertRegex(self.of("note")[0]["text"], 'Raspberry Pi OS forky.*tested with trixie.*OS_VERSION="trixie"')
+            self.build(PIGEN_VERSION="tested")
+            self.assertEqual(made(), "trixie")
+            self.assertEqual(build.os_versions("arm64"), {"newest": "forky", "older": ["trixie", "bookworm"], "fresh": True})
+
+        with mock.patch.object(build, "PIGEN_URL", str(self.temporary / "nowhere")), mock.patch.object(build.packages, "available", return_value=None):
+            self.assertEqual(build.os_versions("arm64"), {"newest": "forky", "older": ["trixie", "bookworm"], "fresh": False})
+            self.build(OS_VERSION="bookworm")
+            self.assertEqual(made(), "bookworm")
+            self.assertIn("from your last build", self.of("note")[0]["text"])
+            shutil.rmtree(self.work / "pi-gen")
+            self.build(OS_VERSION="trixie")  # Came with this project
+            self.assertEqual(made(), "trixie")
+            with self.assertRaisesRegex(build.BuildError, "Couldn't reach GitHub.*Raspberry Pi OS bookworm"):
+                self.build(OS_VERSION="bookworm")
+            (self.work / "os-versions-arm64.json").unlink()
+            self.assertEqual(build.os_versions("arm64"), {"newest": "trixie", "older": [], "fresh": False})
+
+    def test_real_pigen_says_what_it_makes(self):
+        if not Path("/pi-gen").is_dir():
+            self.skipTest("Only in the container")
+        for arch in build.PIGEN_BRANCHES:
+            self.assertRegex(build.release_of(Path("/pi-gen") / arch), "^[a-z]+$")
+
+    def test_makes_the_container_ready(self):
+        programs, scripts, pigen = self.temporary / "bin", self.temporary / "scripts", self.pigen / "arm64"
+        keys = self.temporary / "keys"
+        for folder in (programs, scripts, keys):
+            folder.mkdir()
+        (scripts / "sid").touch()
+        (pigen / "depends").write_text("bash\nbash-static:bash-user-static\nnew-tool:new-package\nother-tool\n")
+        with mock.patch.multiple(build, PROGRAMS=programs, DEBOOTSTRAP=scripts, KEYS=keys), mock.patch.object(build.subprocess, "run") as run:
+            make_ready(pigen, "http://cache:3142")
+            self.assertIn("debian-archive-keyring", run.call_args.args[0])  # A Debian that this container doesn't know yet
+            (keys / "debian-archive-trixie-stable.gpg").touch()
+            (programs / "bash-static").unlink()
+            make_ready(pigen, "http://cache:3142")
+            self.assertNotIn("debian-archive-keyring", run.call_args.args[0])
+        self.assertTrue((programs / "bash-static").samefile(shutil.which("bash")))
+        self.assertTrue((scripts / "trixie").samefile(scripts / "sid"))
+        self.assertEqual(run.call_args.args[0][-2:], ["new-package", "other-tool"])
+        self.assertEqual(run.call_args.kwargs["env"]["http_proxy"], "http://cache:3142")
+
+    def test_our_own_stage_can_tell_something(self):
+        self.pigen_does('echo "[12:00:00] Note: The dock is gone."')
+        self.build()
+        self.assertEqual({note["text"] for note in self.of("note")}, {"The dock is gone."})
 
     def test_failure(self):
         for extra, message in (

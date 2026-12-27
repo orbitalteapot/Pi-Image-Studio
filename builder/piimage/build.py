@@ -23,9 +23,10 @@ from contextlib import closing, contextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
 
+from . import packages
 from .apps import APPS
 from .prepare import BUILDER, all_apps, effective, prepare
-from .settings import SETTINGS, Values, keyboards
+from .settings import SETTINGS, TOO_OLD, Values, keyboards
 from .start_page import write_start_page
 
 WORK = Path("/work")
@@ -33,6 +34,9 @@ PIGEN = Path("/pi-gen")  # The versions this project was tested with
 PIGEN_URL = "https://github.com/RPi-Distro/pi-gen"
 PIGEN_BRANCHES = {"arm64": "arm64", "armhf": "master"}
 PREPARED = Path("/run/pi-image")
+PROGRAMS = Path("/usr/local/bin")
+DEBOOTSTRAP = Path("/usr/share/debootstrap/scripts")
+KEYS = Path("/usr/share/keyrings")
 BINFMT = Path("/proc/sys/fs/binfmt_misc")
 WEEK = 7 * 24 * 3600
 
@@ -69,6 +73,8 @@ REASONS = (
     (r"Temporary failure resolving|Could not resolve|Failed to fetch|Failed getting release|Couldn't download|Connection timed out|Unable to connect",
      "A download failed. Check your internet connection and try again."),
     (r"Could not reach APT_PROXY", "The download cache in APT_PROXY doesn't answer. Start it, or make the setting empty."),
+    (r"Required dependencies not installed", "Raspberry Pi's build tool needs a program that this version of the project doesn't have. Download the newest version of this project."),
+    (r"signed by unknown key|NO_PUBKEY", "This project is too old for this version of Raspberry Pi OS: it doesn't know the signature on the downloads. Download the newest version of this project."),
     (r"unknown filesystem type|losetup failed", "This computer's system can't create disk images from Docker. Update Docker and restart your computer."),
 )
 
@@ -177,16 +183,34 @@ def git(*command: str | Path, seconds: int) -> str:
     return subprocess.run(["git", *command], cwd="/", env=environment, check=True, capture_output=True, text=True, timeout=seconds).stdout
 
 
-def newest_pigen(arch: str) -> tuple[Path, str]:
-    """Raspberry Pi's newest pi-gen and its commit. Only downloaded when there is a new one."""
-    found = git("ls-remote", "--exit-code", PIGEN_URL, f"refs/heads/{PIGEN_BRANCHES[arch]}", seconds=30)
-    commit = found.split()[0]
-    folder = WORK / "pi-gen" / arch
+def pigen_branch(version: str, arch: str) -> str:
+    """Raspberry Pi keeps the newest system in "arm64" and "master", and every older one in a branch with its name."""
+    if version == "newest":
+        return PIGEN_BRANCHES[arch]
+    return f"{version}-arm64" if arch == "arm64" else version
+
+
+def ask_github(*wanted: str) -> dict[str, str]:
+    """Names of branches or tags of pi-gen, and their commits."""
+    lines = git("ls-remote", "--exit-code", PIGEN_URL, *wanted, seconds=30).splitlines()
+    return {name.split("/", 2)[2]: commit for commit, name in (line.split() for line in lines) if not name.endswith("^{}")}
+
+
+def release_of(pigen: Path) -> str:
+    """The Debian version that this pi-gen makes, such as trixie"""
+    with suppress(OSError):
+        if found := re.search(r"^export RELEASE=[\"']?\$\{RELEASE:-([a-z]+)\}", (pigen / "build.sh").read_text(), re.MULTILINE):
+            return found[1]
+    return ""
+
+
+def download_pigen(folder: Path, branch: str, commit: str) -> tuple[Path, str]:
+    """The newest pi-gen of a branch and its commit. Only downloaded when there is a new one."""
     marker = folder / ".complete"
     if not marker.exists() or marker.read_text() != commit:
-        new = folder.with_name(f"{arch}.new")  # Keeps the last one until this one is complete
+        new = folder.with_name(f"{folder.name}.new")  # Keeps the last one until this one is complete
         shutil.rmtree(new, ignore_errors=True)
-        git("clone", "--quiet", "--depth", "1", "--branch", PIGEN_BRANCHES[arch], PIGEN_URL, new, seconds=300)
+        git("clone", "--quiet", "--depth", "1", "--branch", branch, PIGEN_URL, new, seconds=300)
         commit = git("-C", new, "rev-parse", "HEAD", seconds=30).strip()
         (new / marker.name).write_text(commit)
         shutil.rmtree(folder, ignore_errors=True)
@@ -194,25 +218,111 @@ def newest_pigen(arch: str) -> tuple[Path, str]:
     return folder, commit
 
 
+def newest_pigen(arch: str, version: str = "newest") -> tuple[Path, str]:
+    """Raspberry Pi's newest pi-gen for a version of Raspberry Pi OS."""
+    heads = ask_github("refs/heads/*")
+    if version != "newest" and (branch := pigen_branch(version, arch)) in heads:
+        return download_pigen(WORK / "pi-gen" / f"{version}-{arch}", branch, heads[branch])
+    branch = pigen_branch("newest", arch)
+    found = download_pigen(WORK / "pi-gen" / arch, branch, heads[branch])
+    if version not in ("newest", release_of(found[0])):  # The newest one gets a branch with its name when there is a newer one
+        known = os_versions(arch)
+        others = "".join(f", or {name}" for name in known["older"])
+        raise BuildError(f'Raspberry Pi has no version of Raspberry Pi OS called "{version}" that can be built. Choose newest, which is {known["newest"]} now{others}.')
+    return found
+
+
 def tested_pigen(arch: str) -> tuple[Path, str]:
     return PIGEN / arch, os.environ.get(f"PIGEN_{arch.upper()}", "unknown")
 
 
 def choose_pigen(values: Values, emit: Emit) -> tuple[Path, str]:
-    arch = values["ARCH"]
+    arch, version = values["ARCH"], values["OS_VERSION"]
     tested = tested_pigen(arch)
-    if values["PIGEN_VERSION"] == "tested":
+    if version == "newest" and values["PIGEN_VERSION"] == "tested":
         return tested
     try:
-        return newest_pigen(arch)
+        return newest_pigen(arch, version)
     except (OSError, subprocess.SubprocessError):
-        folder = WORK / "pi-gen" / arch
-        if (folder / ".complete").exists():
+        pass
+    for folder in (WORK / "pi-gen" / f"{version}-{arch}", WORK / "pi-gen" / arch, tested[0]):
+        if folder == tested[0]:
+            last, which = tested, "that came with this project"
+        elif (folder / ".complete").exists():
             last, which = (folder, (folder / ".complete").read_text()), "from your last build"
         else:
-            last, which = tested, "that came with this project"
-        emit({"type": "note", "text": f"Couldn't ask GitHub for the newest pi-gen, so this image uses the version {which}."})
-        return last
+            continue
+        if version in ("newest", release_of(folder)):
+            emit({"type": "note", "text": f"Couldn't ask GitHub for the newest pi-gen, so this image uses the version {which}."})
+            return last
+    raise BuildError(f"Couldn't reach GitHub, which has what is needed to build Raspberry Pi OS {version}. Check your internet connection and try again.")
+
+
+def os_versions(arch: str) -> dict:
+    """The versions of Raspberry Pi OS that can be built: {"newest": "trixie", "older": ["bookworm"], "fresh": True}.
+    fresh is False when GitHub can't be reached, and this is what it said the last time."""
+    memory = WORK / f"os-versions-{arch}.json"
+    saved = {"commit": "", "newest": release_of(tested_pigen(arch)[0]), "older": []}
+    with suppress(OSError, ValueError):
+        saved |= json.loads(memory.read_text())
+    try:
+        heads = ask_github("refs/heads/*")
+        first = {}  # When each version came out. pi-gen has a tag for every image: 2026-12-24-raspios-trixie-arm64
+        for tag in sorted(ask_github("refs/tags/*-raspios-*")):
+            first.setdefault(tag.split("-")[4], tag)
+        branch = pigen_branch("newest", arch)
+        if heads[branch] != saved["commit"]:
+            # Not in the folder of the builds, because one may be running
+            with tempfile.TemporaryDirectory() as folder:
+                saved["newest"] = release_of(download_pigen(Path(folder) / "pi-gen", branch, heads[branch])[0])
+        older = [name for name in first if pigen_branch(name, arch) in heads and name not in TOO_OLD and name != saved["newest"]]
+        saved |= {"commit": heads[branch], "older": sorted(older, key=first.get, reverse=True)}
+        memory.write_text(json.dumps(saved))
+        fresh = True
+    except (OSError, LookupError, subprocess.SubprocessError):
+        fresh = False
+    return {"newest": saved["newest"], "older": saved["older"], "fresh": fresh}
+
+
+def make_ready(pigen: Path, proxy: str) -> None:
+    """A newer or older pi-gen may need programs that this container doesn't have, and debootstrap only knows
+    the versions of Debian that there were when it was made. They all work the same way."""
+    release = release_of(pigen) or "sid"
+    # The signatures of a newer Debian come with updates of this one
+    missing = [] if any(KEYS.glob(f"debian-archive-{release}-*")) else ["debian-archive-keyring", "debootstrap"]
+    needs = pigen / "depends"  # One line for each program, with the package it is in: mkdosfs:dosfstools
+    for tool, _, package in (line.partition(":") for line in (needs.read_text().split() if needs.exists() else [])):
+        if shutil.which(tool):
+            continue
+        if emulator := shutil.which(tool.removesuffix("-static")):  # Debian gave it another name
+            (PROGRAMS / tool).symlink_to(emulator)
+        else:
+            missing.append(package or tool)
+    if missing:  # When this doesn't work, pi-gen says what is wrong
+        environment = os.environ | ({"http_proxy": proxy} if proxy else {})
+        for command in (["update"], ["install", "--yes", "--no-install-recommends", *missing]):
+            subprocess.run(["apt-get", "-q", *command], env=environment, capture_output=True)
+    script = DEBOOTSTRAP / release
+    if DEBOOTSTRAP.exists() and not script.exists():
+        script.symlink_to("sid")
+
+
+def check_release(values: Values, project: Path, pigen: Path, emit: Emit) -> None:
+    """This project is tested with one version of Raspberry Pi OS. For any other one, looks first what it doesn't have."""
+    release, tested = release_of(pigen), release_of(tested_pigen(values["ARCH"])[0])
+    if not release or release == tested:
+        return
+    if values["OS_VERSION"] == "newest":
+        emit({"type": "note", "text": f"Raspberry Pi has a new version: this image is Raspberry Pi OS {release}. This project was tested with {tested}. "
+                                      f'If something doesn\'t work, choose {tested} as the version (OS_VERSION="{tested}").'})
+    if values["ENABLE_CLOUD_INIT"] == "1" and not any(pigen.glob("stage*/*cloud-init*")):
+        emit({"type": "note", "text": f"Raspberry Pi OS {release} doesn't come with cloud-init, so this image doesn't have it."})
+    if known := packages.available(release, values["ARCH"], values["APT_PROXY"], WORK):
+        try:
+            for note in packages.fit(values, project, all_apps(values, project), release, known, PREPARED):
+                emit({"type": "note", "text": note})
+        except packages.Missing as problem:
+            raise BuildError(str(problem)) from None
 
 
 def pigen_environment(values: Values, project: Path, image_name: str, pigen: Path, commit: str) -> dict[str, str]:
@@ -431,6 +541,8 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
             emit({"type": "note", "text": f"Docker has {free} GB of free disk space. This image may need about {GIGABYTES[kind]} GB."})
     shutil.rmtree(WORK / "deploy", ignore_errors=True)
     prepare(values, project, PREPARED)
+    make_ready(pigen, values["APT_PROXY"])
+    check_release(values, project, pigen, emit)
     choose_stages(pigen, STAGES[kind], base.finished)
 
     # So you don't share the one with your passwords by mistake
@@ -451,6 +563,9 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
                     emit({"type": "log", "line": line})
                     if ended := re.fullmatch(r"\[[\d:]{8}\] End .*/stage(\d)", line):
                         base.finish(int(ended[1]))
+                    if told := re.fullmatch(r"\[[\d:]{8}\] Note: (.*)", line):  # Our own stage has something to tell
+                        emit({"type": "note", "text": told[1]})
+                        continue
                     # Lines with a time say what the build is doing
                     if said := re.fullmatch(r"\[([\d:]{8})\] (?!End |Build failed)(.*)", line):
                         clock, doing = said.groups()
@@ -459,7 +574,9 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
                             steps.begin(step[1], clock)
     except subprocess.CalledProcessError:
         reason = why(list(last), doing)
-        if reason == UNKNOWN_REASON and commit != tested_pigen(arch)[1]:
+        if reason == UNKNOWN_REASON and values["OS_VERSION"] != "newest":
+            reason += f' This project was tested with the newest Raspberry Pi OS, not with {values["OS_VERSION"]}. If this keeps happening, choose OS_VERSION="newest".'
+        elif reason == UNKNOWN_REASON and commit != tested_pigen(arch)[1]:
             reason += (" Raspberry Pi's build tool is newer than the one this project was tested with. If this keeps happening, choose"
                        ' "Tested" for it under Advanced, or PIGEN_VERSION="tested" in config.env.')
         raise BuildError(reason, interesting(last)) from None

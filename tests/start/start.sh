@@ -11,7 +11,8 @@
 #
 # The emulator is a Raspberry Pi 3 with the image on a USB drive. It uses the image's own kernel: the
 # 64-bit one, which 32-bit images have too, for the Pi 4. It has no graphics chip, Wi-Fi, Bluetooth
-# or internet, and it skips the Pi's firmware, so config.txt isn't tested.
+# or internet, and it skips the Pi's firmware, so config.txt isn't tested. If you built your own kernel
+# (KERNEL=custom), this checks that the Pi runs it. That needs the one for the Pi 3 and 4 (v8).
 set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
