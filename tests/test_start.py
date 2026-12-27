@@ -150,5 +150,11 @@ class StartTest(ProjectTest):
                 self.setUp()
                 self.assertEqual(self.start(problem), (1, sentence))
 
+    def test_older_system_restarts_first(self) -> None:
+        self.assertEqual(self.start("restart", number=0), (0, ""))
+        for problem, sentence in {"panic": "Linux crashed while it started (kernel panic).", "": "The Pi didn't restart after it got itself ready."}.items():
+            self.setUp()
+            self.assertEqual(self.start(problem, number=0), (1, sentence))
+
     def test_wrong_password(self) -> None:
         self.assertEqual(self.start(FIRST_USER_PASS="wrong"), (1, 'Logging in as "kari" with the password didn\'t work.'))

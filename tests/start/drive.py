@@ -46,6 +46,10 @@ class Failed(Exception):
     """What is wrong, as a sentence."""
 
 
+class Ended(Failed):
+    """The emulator stops when the Pi restarts."""
+
+
 def is_animation(picture: Image.Image, background: tuple[int, int, int]) -> bool:
     """The boot animation has its own colour all around it. Text has a black background, and an empty screen has no picture."""
     right, bottom = picture.width - 1, picture.height - 1
@@ -147,7 +151,7 @@ class Pi:
                     self.look()
                     raise Failed(problem)
             if ended:
-                raise Failed("The Pi restarted or switched off by itself.")
+                raise Ended("The Pi restarted or switched off by itself.")
             self.look()
             time.sleep(3)
         return None
@@ -265,6 +269,14 @@ def check(pi: Pi, values: settings.Values, image_size: int) -> list[str]:
     return problems
 
 
+def get_ready(pi: Pi) -> None:
+    """Raspberry Pi OS 12 (bookworm) restarts by itself at the very first start, before it asks for a login."""
+    with suppress(Ended):
+        pi.wait("login: ", 900)
+        raise Failed("The Pi didn't restart after it got itself ready.")
+    pi.say("Got itself ready, and restarted")
+
+
 def restart(pi: Pi) -> None:
     pi.press("ctrl", "alt", "delete")
     try:
@@ -282,6 +294,9 @@ def main() -> int:
     pi = None
     try:
         pi = Pi(sys.argv[5:], work, results, number)
+        if number == 0:
+            get_ready(pi)
+            return 0
         problems = check(pi, values, image_size)
         if not problems and number == 1:
             restart(pi)

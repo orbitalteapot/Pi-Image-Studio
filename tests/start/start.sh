@@ -99,7 +99,11 @@ prepare() {
 		-device usb-kbd -device "usb-net,netdev=net")
 }
 
-for number in 1 2; do
+starts="1 2"
+if [[ $(copy ::cmdline.txt -) == *init=*/firstboot* ]]; then
+	starts="0 1 2" # Raspberry Pi OS 12 (bookworm) first gets itself ready, and restarts by itself
+fi
+for number in $starts; do
 	prepare "$number" # Again for the second start, because the first one changes cmdline.txt
 	python3 "$here/drive.py" "$number" "$size" "$work" "$results" "${qemu[@]}"
 done

@@ -27,7 +27,7 @@ def find(menu: kernel.Menu) -> dict:
 def check(version: str, arch: str, model: str) -> str:
     """Tries what someone does in Studio. Returns what is wrong, or nothing."""
     with tempfile.TemporaryDirectory() as folder:
-        chosen = values(ARCH=arch, KERNEL="custom", KERNEL_VERSION=version)
+        chosen = values(ARCH=arch, KERNEL="custom", KERNEL_VERSION=version, KERNEL_MODELS=model)
         menu = kernel.Menu.open(chosen, Path(folder), show, model)
         try:
             info = menu.info()
