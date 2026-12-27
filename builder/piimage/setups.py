@@ -1,6 +1,6 @@
 """Several setups in one project, for people with more than one Pi.
 
-config.env and your own pictures in customize/ always are the setup in use. The others wait in
+config.env, and your own pictures and kernel options in customize/, always are the setup in use. The others wait in
 setups/<name>/, and setups/in-use.txt has the name of the one in use. Without that folder there
 is one setup, called "My Pi".
 
@@ -26,7 +26,8 @@ LONGEST = 40
 LEAVING = "leaving: "  # In in-use.txt. A name can't have a colon, so nobody types this by accident
 # Windows keeps these for itself
 RESERVED = re.compile(r"con|prn|aux|nul|(com|lpt)[0-9¹²³]", re.IGNORECASE)
-PICTURES = {"logo": "customize/splash", "animation": "customize/splash", "wallpaper": "customize"}
+# Also the options of your own kernel, in customize/kernel/kernel.config
+PICTURES = {"logo": "customize/splash", "animation": "customize/splash", "wallpaper": "customize", "kernel": "customize/kernel"}
 
 
 class SetupError(Exception):

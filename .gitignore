@@ -10,4 +10,7 @@ customize/splash/logo.*
 customize/splash/animation.*
 customize/wallpaper.*
 
+# The kernel options you choose in Studio
+customize/kernel/kernel.config
+
 __pycache__/

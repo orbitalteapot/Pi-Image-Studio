@@ -24,6 +24,10 @@ LOCALES = Path("/usr/share/i18n/SUPPORTED")
 # From older versions of this project. Accepted in config.env, but they do nothing now.
 RETIRED = {"RELEASE", "USE_QCOW2", "BASE_QCOW2_SIZE", "STAGE_LIST", "KEYBOARD_LAYOUT"}
 
+# Versions of Raspberry Pi OS without /boot/firmware, which our own stage needs
+TOO_OLD = {"wheezy", "jessie", "stretch", "buster", "bullseye"}
+KERNEL_SOURCE = "https://github.com/raspberrypi/linux"
+
 Values = dict[str, str]
 
 
@@ -123,6 +127,16 @@ def check_splash_text(value: str) -> str | None:
     return "has letters that can't be drawn here. Use other letters, or leave it empty" if missing_letters(value) else None
 
 
+def check_os_version(value: str) -> str | None:
+    if value in TOO_OLD:
+        return "is too old: it starts in another way. Choose bookworm or newer"
+    return None if re.fullmatch("[a-z]{3,20}", value) else "must be newest, or the name of a version such as bookworm"
+
+
+def check_kernel_version(value: str) -> str | None:
+    return None if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,99}", value) and ".." not in value else "must be recommended, or a branch, tag or commit such as rpi-6.18.y"
+
+
 def split_list(value: str) -> list[str]:
     return [item for item in re.split(r"[ ,]+", value.strip()) if item]
 
@@ -135,6 +149,7 @@ def switch(name: str, label: str, help: str = "", default: str = "0", **more) ->
     return Setting(name, label, "bool", default, help, check=ON_OFF, **more)
 
 
+OWN_KERNEL = ("KERNEL", ("custom",))
 SPLASH_ON = ("SPLASH", tuple(THEMES))
 DESKTOP = ("IMAGE_TYPE", ("desktop", "full"))
 
@@ -144,6 +159,8 @@ GROUPS: tuple[Group, ...] = (
             ("lite", "Lite", "No desktop. Best for servers and projects, and fastest to build"),
             ("desktop", "Desktop", "The Raspberry Pi desktop with a web browser"),
             ("full", "Desktop + apps", "Everything, including LibreOffice. Slowest to build"))),
+        Setting("OS_VERSION", "Raspberry Pi OS version", default="newest", advanced=True, base=True, check=check_os_version,
+                help="newest = what Raspberry Pi uses now, also when there is a new one. Or the name of an older version, such as bookworm"),
         Setting("ARCH", "Model", "choice", "arm64", base=True, options=(
             ("arm64", "Pi 3, 4, 5, Zero 2 W", "64-bit. Also Pi 400 and 500"),
             ("armhf", "Pi 1, 2, Zero, Zero W", "32-bit. Works on every model, but a kiosk, the Chromium browser and apps in Docker need a Pi 2 or newer"))),
@@ -241,6 +258,17 @@ GROUPS: tuple[Group, ...] = (
         switch("DISABLE_LEDS", "Turn the lights on the board off"),
         switch("PCIE_GEN3", "Faster NVMe on Pi 5", "PCIe Gen 3. Works with most drives, but isn't officially supported", advanced=True),
         switch("USB_FULL_POWER", "Full USB power on Pi 5", "Only with a power supply that gives 5 amps", advanced=True),
+    )),
+    Group("kernel", "Kernel", "The core of the system. Raspberry Pi's own is right for almost everyone", (
+        Setting("KERNEL", "Kernel", "choice", "standard", options=(
+            ("standard", "Raspberry Pi's own", "Ready-made, and updated together with the rest of the system"),
+            ("custom", "Build your own", "Choose the version and every option. Adds an hour or more to the first build"))),
+        Setting("KERNEL_VERSION", "Version", default="recommended", needs=OWN_KERNEL, check=check_kernel_version, placeholder="rpi-6.18.y",
+                help="recommended = the one Raspberry Pi uses now, also when there is a new one. Or a branch, tag or commit"),
+        Setting("KERNEL_MODELS", "For", needs=OWN_KERNEL, placeholder="2712", check=matches(r"[a-z0-9-]+([ ,]+[a-z0-9-]+)*", "must be names such as v8 or 2712"),
+                help="v8 = Pi 3, 4 and Zero 2 W. 2712 = Pi 5. Empty = every model that the image works on. One is faster to build"),
+        Setting("KERNEL_SOURCE", "Source code", default=KERNEL_SOURCE, needs=OWN_KERNEL, advanced=True, help="A Git repository with Linux for the Raspberry Pi",
+                check=matches(r"https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+", "must be an address that starts with https://")),
     )),
     Group("system", "Security and reliability", "Good habits for a Pi that is always on", (
         switch("AUTO_UPDATES", "Install security updates automatically", default="1"),
@@ -379,6 +407,7 @@ def tidy(values: Values) -> None:
         if not values[name] and setting.default and setting.kind in ("bool", "choice", "colour"):
             values[name] = setting.default
     values["WPA_COUNTRY"] = values["WPA_COUNTRY"].upper()
+    values["OS_VERSION"] = values["OS_VERSION"].lower()
 
 
 def parse(text: str) -> Loaded:
