@@ -34,5 +34,10 @@ export async function prepareFolder(folder, files) {
   for (const name of ["customize", "config.example.env"]) {
     if (!await exists(path.join(folder, name))) await cp(path.join(files, name), path.join(folder, name), { recursive: true, force: false });
   }
-  if (fresh) await mkdir(path.join(folder, "customize", "files"), { recursive: true }); // Empty folders aren't in the app
+  if (fresh) return mkdir(path.join(folder, "customize", "files"), { recursive: true }); // Empty folders aren't in the app
+  // A newer version of the app can have new folders, with a file that explains them
+  for (const entry of await readdir(path.join(files, "customize"), { withFileTypes: true })) {
+    const name = path.join("customize", entry.name);
+    if (entry.isDirectory() && !await exists(path.join(folder, name))) await cp(path.join(files, name), path.join(folder, name), { recursive: true, force: false });
+  }
 }

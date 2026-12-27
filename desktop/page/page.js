@@ -1,4 +1,4 @@
-// Shows what the app says: a start screen, or the bar above Studio. All decisions are made in src/main.js.
+// Shows what the app says: a start screen, or a bar above Studio. All decisions are made in src/main.js.
 
 const $ = (id) => document.getElementById(id);
 const actions = {}; // What the two buttons do now
@@ -13,7 +13,7 @@ for (const [id, count] of [["pins", 40], ["busy", 10]]) {
 }
 
 for (const id of ["button", "second"]) $(id).addEventListener("click", () => app.act(actions[id]));
-for (const [id, action] of [["change", "choose-folder"], ["show", "show-image"], ["imager", "open-imager"], ["close", "hide-bar"]]) $(id).addEventListener("click", () => app.act(action));
+for (const [id, action] of [["change", "choose-folder"], ["show", "show-made"], ["imager", "open-imager"], ["hide-made", "hide-made"], ["get-update", "get-update"], ["hide-update", "hide-update"]]) $(id).addEventListener("click", () => app.act(action));
 
 // Only what is different changes. Otherwise a screen reader says it again and again, and selected text doesn't stay selected
 function put(id, text) {
@@ -56,13 +56,19 @@ function showProgress({ done, steps }) {
   list("parts", steps.map(({ label, state }) => [label, state]));
 }
 
-app.onShow(({ screen, bar }) => {
+app.onShow(({ screen, made, update }) => {
   $("start").hidden = !screen;
-  $("done").hidden = !bar;
+  $("made").hidden = !made;
+  $("update").hidden = !update;
   if (screen) showScreen(screen);
-  if (bar) {
-    put("image", bar.image);
-    put("imager", bar.imager ? "Open Raspberry Pi Imager" : "Get Raspberry Pi Imager");
+  if (made) {
+    put("made-title", made.kernel ? "Your kernel is ready." : "Your image is ready.");
+    put("made-file", made.file);
+    put("imager", made.kernel ? "" : made.imager ? "Open Raspberry Pi Imager" : "Get Raspberry Pi Imager");
+  }
+  if (update) {
+    put("update-title", `Pi Image Studio ${update.version} is here.`);
+    put("update-news", update.news.join(" · "));
   }
 });
 
@@ -75,5 +81,5 @@ app.onLog((lines) => {
 });
 $("details").addEventListener("toggle", () => { $("log").scrollTop = $("log").scrollHeight; });
 
-new ResizeObserver(() => app.height($("done").offsetHeight)).observe($("done"));
+new ResizeObserver(() => app.height($("bars").offsetHeight)).observe($("bars"));
 app.act("ready");

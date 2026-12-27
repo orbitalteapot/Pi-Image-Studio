@@ -11,6 +11,21 @@
 </head>
 <body>
 
+<div id="bars">
+<div class="bar" id="made" role="status" hidden>
+  <span class="tick" aria-hidden="true"></span>
+  <p><strong id="made-title"></strong> <span id="made-file"></span></p>
+  <button type="button" class="secondary" id="show">Show in folder</button>
+  <button type="button" class="primary" id="imager"></button>
+  <button type="button" class="quiet" id="hide-made" aria-label="Hide this bar"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+</div>
+<div class="bar" id="update" role="status" hidden>
+  <p><strong id="update-title"></strong> <span id="update-news"></span></p>
+  <button type="button" class="secondary" id="get-update">Go to the download page</button>
+  <button type="button" class="quiet" id="hide-update" aria-label="Hide this until the next version"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+</div>
+</div>
+
 <main id="start">
   <img src="studio/favicon.svg" alt="" width="68" height="68">
   <div aria-live="polite">
@@ -38,14 +53,6 @@
     <button type="button" class="quiet" id="change">Use another folder</button>
   </footer>
 </main>
-
-<section id="done" role="status" hidden>
-  <span class="tick" aria-hidden="true"></span>
-  <p><strong>Your image is ready.</strong> <span id="image"></span></p>
-  <button type="button" class="secondary" id="show">Show in folder</button>
-  <button type="button" class="primary" id="imager"></button>
-  <button type="button" class="quiet" id="close" aria-label="Hide this bar"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-</section>
 
 </body>
 </html>

@@ -9,7 +9,8 @@ import { test } from "node:test";
 import { defaultFolder, prepareFolder, projectIn } from "../src/folder.js";
 import { command, findImager, listFor } from "../src/imager.js";
 import { distroFrom, dockerPage, screen, SCREENS } from "../src/messages.js";
-import { freePort, isFree, Progress, reason, versionOf } from "../src/studio.js";
+import { freePort, isFree, madeBy, Progress, reason, versionOf } from "../src/studio.js";
+import { isNewer, lookForUpdate, newest, newsIn } from "../src/updates.js";
 
 const ROOT = path.join(import.meta.dirname, "../..");
 
@@ -39,6 +40,9 @@ test("a new folder gets the template, and later nothing in it changes", async (t
   await prepareFolder(folder, ROOT);
   assert.equal(await readFile(packages, "utf8"), "cowsay\n");
   await assert.rejects(readFile(path.join(folder, "customize/setup.sh")), "a file that someone removed stays away");
+  await rm(path.join(folder, "customize/apps"), { recursive: true });
+  await prepareFolder(folder, ROOT);
+  assert.ok(await readFile(path.join(folder, "customize/apps/README.md")), "a newer app can have new folders");
 });
 
 test("a chosen folder is used itself, unless there are other things in it", async (t) => {
@@ -91,6 +95,7 @@ test("every screen is complete on every system", () => {
     assert.ok(button || busy || progress !== undefined || log, `${name} leaves someone without anything to do`);
     assert.doesNotMatch(title + text, /undefined|—/);
   }
+  assert.match(screen("closed", { wasBuilding: "kernel" }).text, /^Your kernel wasn't finished/);
   assert.match(screen("denied", { platform: "linux", refused: "zoë" }).steps.join(), /docker zoë,/);
 });
 
@@ -126,4 +131,47 @@ test("finds Raspberry Pi Imager and gives it the image", () => {
   assert.match(system.url, /^file:\/\/\/.*Pi%20Image%20Studio\/output\/my%20pi\.img\.xz$/);
   assert.equal(imager.devices.length, 1, "Imager has nothing to choose without a device");
   assert.equal(system.init_format, undefined, "Imager would ask for settings that are already in the image");
+});
+
+test("knows what a build made", () => {
+  assert.deepEqual(madeBy({ type: "done", image: "my-pi.img.xz", megabytes: 600 }), { file: "my-pi.img.xz", kernel: false });
+  assert.deepEqual(madeBy({ type: "done", kernel: ["linux-image-a.deb", "linux-image-b.deb"] }), { file: path.join("kernel", "linux-image-a.deb"), kernel: true });
+  assert.deepEqual(madeBy({ type: "done", kernel: ["../../a.deb"] }).file, path.join("kernel", "a.deb"));
+  assert.deepEqual(madeBy({ type: "done", kernel: [] }), { file: "kernel", kernel: true });
+});
+
+test("puts versions in the right order", () => {
+  const order = ["0.9.9", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.9.0", "1.10.0", "2.0.0", "10.0.0"];
+  order.forEach((a, i) => order.forEach((b, j) => assert.equal(isNewer(a, b), i > j, `${a} and ${b}`)));
+  for (const strange of ["", "1.2", "v2.0.0", "2.0.0/../..", "2.0.0 ", "2.0.0-", "2.0.0-a..b", "9".repeat(400), "1.0.0\n2.0.0", undefined]) assert.equal(isNewer(strange, "1.0.0"), false, strange);
+});
+
+test("finds the newest version of the app between the images", () => {
+  const release = (tag_name, more) => ({ tag_name, draft: false, prerelease: false, body: "", ...more });
+  const list = [release("images-2030-01-01"), release("app-1.2.0"), release("app-1.10.0"), release("app-3.0.0", { draft: true }), release("app-2.0.0", { prerelease: true }), release("app-2.0.0-beta.1")];
+  assert.equal(newest(list, "1.1.0").version, "1.10.0");
+  assert.equal(newest(list, "1.10.0"), null);
+  assert.equal(newest(list, "2.0.0-alpha").version, "2.0.0", "someone with an early version hears about the next one");
+  for (const strange of [null, {}, "x", [], [null], [{}], [{ tag_name: "app-<b>" }]]) assert.equal(newest(strange, "1.1.0"), null);
+});
+
+test("shows what is new as short, plain text", async () => {
+  const notes = "Intro\n- not this\n\n## What’s new in 1.1\r\n\r\n- **Your own** `kernel`, see [the page](https://example.com/a)\r\n* two\n  - \u202eevil\u0007 text\n-no\n\n## Download\n- nor this";
+  assert.deepEqual(newsIn(notes), ["Your own kernel, see the page", "two", "evil text"]);
+  assert.deepEqual(newsIn(undefined), []);
+  assert.deepEqual(newsIn({}), []);
+  const [long] = newsIn(`# What's new\n- ${"word ".repeat(500)}`);
+  assert.ok(long.length <= 120 && long.endsWith("…"));
+  const before = Date.now();
+  newsIn(`## What's new\n${`- ${"[(".repeat(200)}\n`.repeat(200)}`);
+  assert.ok(Date.now() - before < 1000);
+  const ours = newsIn(await readFile(path.join(ROOT, "desktop/RELEASE.md"), "utf8"));
+  assert.ok(ours.length >= 3 && ours.every((point) => !point.endsWith("…")), "the notes of this version fit in the notice of the one before");
+});
+
+test("doesn't read an endless answer", async () => {
+  const answer = (parts) => async () => ({ ok: true, body: (async function* () { for (let i = 0; i < parts; i++) yield new Uint8Array(1_000_000).fill(32); yield Buffer.from("[]"); })() });
+  assert.equal(await lookForUpdate(answer(1), "1.0.0"), null);
+  await assert.rejects(lookForUpdate(answer(Infinity), "1.0.0"));
+  await assert.rejects(lookForUpdate(async () => ({ ok: false, status: 403 }), "1.0.0"));
 });

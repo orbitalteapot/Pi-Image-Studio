@@ -6,7 +6,7 @@ const isMac = process.platform === "darwin";
 const separator = { type: "separator" };
 
 /** act does what the buttons on the start screen do. */
-export function setMenu(act) {
+export function setMenu(act, { tellUpdates }) {
   const item = (label, action, more) => ({ label, click: () => act(action), ...more });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(isMac ? [{ role: "appMenu" }] : []),
@@ -14,7 +14,7 @@ export function setMenu(act) {
       item("Open your project folder", "open-folder", { accelerator: "CmdOrCtrl+O" }),
       item("Use another project folder...", "choose-folder"),
       separator,
-      item("Show your image", "show-image", { id: "show-image", enabled: false }),
+      item("Show what you built", "show-made", { id: "show-made", enabled: false }),
       item("Open Raspberry Pi Imager", "open-imager", { id: "open-imager", enabled: false }),
       separator,
       item("Free up disk space...", "free-space", { id: "free-space" }),
@@ -26,6 +26,9 @@ export function setMenu(act) {
     { role: "help", submenu: [
       item("How it works", "help"),
       item("Report a problem", "report"),
+      separator,
+      item("Look for a new version...", "look-for-update"),
+      item("Tell me about new versions", "tell-updates", { id: "tell-updates", type: "checkbox", checked: tellUpdates }),
       ...(isMac ? [] : [separator, { role: "about" }]),
     ] },
   ]));

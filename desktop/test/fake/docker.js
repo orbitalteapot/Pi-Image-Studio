@@ -39,6 +39,7 @@ else if (command.includes(" build ")) {
   for (const line of readFileSync(path.join(import.meta.dirname, "build.txt"), "utf8").split("\n")) {
     if (mode === "offline" && line.includes("FROM")) fail("failed to solve: debian:trixie-slim: failed to resolve source metadata: dial tcp: lookup registry-1.docker.io: no such host");
     if (mode === "full" && line.includes("exporting")) fail("failed to solve: write /var/lib/docker/tmp: no space left on device");
+    if (mode === "broken" && line.includes("[2/7]")) fail("something new");
     console.error(line);
     if (line.includes("[2/7]") && mode === "slow") await sleep(3000);
     await sleep(mode === "slow" ? 8 : 0);
@@ -52,7 +53,7 @@ else if (command.includes(" build ")) {
   child.unref();
   if (container()) process.kill(container().pid); // The container is replaced
   writeFileSync(file("container"), JSON.stringify({ port, pid: child.pid, folder: args[args.indexOf("--project-directory") + 1] }));
-  appendFileSync(file("calls"), "the container has started\n");
+  appendFileSync(file("calls"), `the container has started on ${port}\n`);
 } else if (/ (stop|down) /.test(`${command} `)) {
   if (mode === "slow") await sleep(1500);
   if (container()) process.kill(container().pid);

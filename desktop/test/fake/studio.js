@@ -10,12 +10,14 @@ const read = () => readFileSync(events, "utf8").split("\n").filter(Boolean).map(
 
 http.createServer((request, response) => {
   response.setHeader("Server", "PiImageStudio");
-  if (request.url !== "/api/build/events") {
+  // The app can send its page here through a proxy, and then the whole address is in the request
+  if (new URL(request.url, "http://studio").pathname !== "/api/build/events") {
     response.setHeader("Content-Type", "text/html");
     return response.end(`<!DOCTYPE html><title>Pi Image Studio</title><h1>Studio</h1>
       <a id="local" href="/other">here</a> <a id="away" href="https://example.com/">away</a> <a id="blank" href="https://example.com/new" target="_blank">new</a>
       <input id="name"><script>addEventListener("beforeunload", (e) => { if (document.getElementById("name").value) e.preventDefault(); });</script>`);
   }
+  response.setHeader("Content-Type", "text/event-stream");
   let last = Number(request.headers["last-event-id"] ?? 0);
   const state = { started: "running" }[read().at(-1)?.type] ?? read().at(-1)?.type ?? "idle";
   const send = (event) => response.write(`data: ${JSON.stringify(event)}\n\n`);

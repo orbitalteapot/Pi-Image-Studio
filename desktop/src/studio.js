@@ -9,6 +9,7 @@ import { environment, run } from "./docker.js";
 
 const HOST = "127.0.0.1";
 const LABEL = "studio.files";
+export const FIRST_PORT = Number(process.env.PI_STUDIO_PORT) || 8080; // The first one to try
 
 // ---- Ports ----
 
@@ -24,8 +25,7 @@ export async function isFree(port) {
   });
 }
 
-/** PI_STUDIO_PORT is the first one to try. */
-export async function freePort(skip = [], free = isFree, first = Number(process.env.PI_STUDIO_PORT) || 8080) {
+export async function freePort(skip = [], free = isFree, first = FIRST_PORT) {
   for (let port = first; port < first + 20; port++) if (!skip.includes(port) && await free(port)) return port;
   return 0; // Docker picks one
 }
@@ -184,6 +184,12 @@ export function listen(port, onEvent, onEnd, last = 0) {
   const end = () => { if (!ended) { ended = true; onEnd(); } };
   request.on("timeout", () => request.destroy()).on("error", end).on("close", end); // Studio sends something every 15 seconds
   return () => { ended = true; request.destroy(); };
+}
+
+/** What a build made: {file, kernel}, with the file in the output folder. Building only the kernel gives packages instead of an image. */
+export function madeBy({ image, kernel }) {
+  if (image) return { file: image, kernel: false };
+  return { file: path.join("kernel", ...(kernel ?? []).slice(0, 1).map((name) => path.basename(name))), kernel: true };
 }
 
 /** Studio's first words, {state: "idle"}, or null if nothing answers. */
