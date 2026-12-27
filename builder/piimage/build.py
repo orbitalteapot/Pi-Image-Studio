@@ -337,17 +337,20 @@ def read_timings() -> dict[str, dict[str, int]]:
 class Steps:
     """Keeps track of which step is running and how long each one took."""
 
-    def __init__(self, values: Values, finished: int, emit: Emit):
+    def __init__(self, values: Values, finished: int | None, emit: Emit, kernels: dict[str, tuple[str, int]]):
+        """finished is how many stages there are already, or None for only the kernels."""
         self.kind = f"{values['IMAGE_TYPE']}-{values['ARCH']}"
+        self.kernels = f"kernel-{values['ARCH']}"  # They take as long for every type of image
         self.emit = emit
         self.current, self.started = "", 0.0
-        self.took = read_timings().get(self.kind, {})
-        base = [f"stage{n}" for n in range(finished, STAGES[values["IMAGE_TYPE"]])]
-        self.keys = ["prepare", *base, "stage-custom", "export-image"]
+        took = {**read_timings().get(self.kind, {}), **read_timings().get(self.kernels, {})}
+        base = [] if finished is None else [f"stage{n}" for n in range(finished, STAGES[values["IMAGE_TYPE"]])]
+        self.keys = [*kernels] if finished is None else ["prepare", *kernels, *base, "stage-custom", "export-image"]
         # An ARM computer, such as a Mac with Apple silicon, doesn't need the emulator
         speed = 3 if platform.machine() in ("aarch64", "arm64") else 1
-        emit({"type": "plan", "reused": finished > 0, "steps": [
-            {"key": key, "label": STEPS[key][0], "seconds": self.took.get(key, STEPS[key][1] // speed)} for key in self.keys]})
+        steps = {key: (label, seconds // speed) for key, (label, seconds) in STEPS.items()} | kernels
+        emit({"type": "plan", "reused": bool(finished), "steps": [
+            {"key": key, "label": steps[key][0], "seconds": took.get(key, steps[key][1])} for key in self.keys]})
 
     def begin(self, key: str, clock: str = "") -> None:
         self.end()
@@ -356,9 +359,10 @@ class Steps:
 
     def end(self) -> None:
         if self.current:
-            self.took[self.current] = max(1, round(time.monotonic() - self.started))
+            timings = read_timings()
+            timings.setdefault(self.kernels if self.current.startswith("kernel") else self.kind, {})[self.current] = max(1, round(time.monotonic() - self.started))
             self.current = ""
-            (WORK / "timings.json").write_text(json.dumps(read_timings() | {self.kind: self.took}, indent=1))
+            (WORK / "timings.json").write_text(json.dumps(timings, indent=1))
 
 
 # ---- The build ----
@@ -386,6 +390,8 @@ def why(lines: list[str], doing: str) -> str:
                 return match.expand(reason)
     if doing == "Running your setup.sh":
         return "Your customize/setup.sh stopped with an error."
+    if doing == "Installing your kernel":
+        return "Your own kernel couldn't be installed in the image."
     if doing.startswith("Installing packages"):
         return "Some of the packages couldn't be installed."
     if app := APPS.get(doing.removeprefix("Setting up ")):
@@ -417,12 +423,44 @@ def build(values: Values, project: Path, emit: Emit) -> Path:
             give_to_user(project, output, *output.iterdir())
 
 
+def with_steps(steps: Steps) -> Emit:
+    """For kernel.py, which only says which step begins."""
+    return lambda event: steps.begin(event["key"]) if event["type"] == "step" else steps.emit(event)
+
+
+def build_kernel(values: Values, project: Path, emit: Emit) -> list[Path]:
+    """Builds only your own kernel, and returns the packages in output/kernel."""
+    from .kernel import Kernels, hand_over  # Not above, because it needs this module
+    started = time.monotonic()
+    with only_one():
+        output, log = project / "output", WORK / "build.log"
+        output.mkdir(exist_ok=True)
+        log.unlink(missing_ok=True)
+        try:
+            kernels = Kernels(effective(values | {"KERNEL": "custom"}), project)
+            steps = Steps(values, None, emit, kernels.steps)
+            packages = hand_over(kernels.build(with_steps(steps), log), project)
+            steps.end()
+        finally:
+            if log.exists():
+                shutil.copy(log, output / "build.log")
+                give_to_user(project, output / "build.log")
+            give_to_user(project, output)
+        emit({"type": "done", "kernel": [path.name for path in packages], "version": packages[0].name.removeprefix("linux-image-").split("_")[0],
+              "minutes": round((time.monotonic() - started) / 60)})
+        return packages
+
+
 def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
     arch, kind = values["ARCH"], values["IMAGE_TYPE"]
     pigen, commit = choose_pigen(values, emit)
     base = Base(base_key(values, commit))
+    kernels = None
+    if values["KERNEL"] == "custom":
+        from .kernel import Kernels, hand_over
+        kernels = Kernels(values, project)
 
-    steps = Steps(values, base.finished, emit)
+    steps = Steps(values, base.finished, emit, kernels.steps if kernels else {})
     steps.begin("prepare")
     base.clean()
     if base.finished < STAGES[kind]:
@@ -431,6 +469,10 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
             emit({"type": "note", "text": f"Docker has {free} GB of free disk space. This image may need about {GIGABYTES[kind]} GB."})
     shutil.rmtree(WORK / "deploy", ignore_errors=True)
     prepare(values, project, PREPARED)
+    if kernels:  # Before the long part, so that a mistake shows early
+        (PREPARED / "kernel").mkdir()
+        for package in hand_over(kernels.build(with_steps(steps), log), project):
+            shutil.copy(package, PREPARED / "kernel")
     choose_stages(pigen, STAGES[kind], base.finished)
 
     # So you don't share the one with your passwords by mistake
@@ -439,7 +481,7 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
     last: deque[str] = deque(maxlen=200)
     doing = ""
     try:
-        with open(log, "wb", buffering=0) as file:
+        with open(log, "ab", buffering=0) as file:
             version = f"pi-gen {commit}"
             file.write(f"{version}\n".encode())
             emit({"type": "log", "line": version})

@@ -126,6 +126,9 @@ def check_project(values: Values, project: Path) -> list[str]:
     homes = project / "customize/files/home"
     notes = [f"customize/files/home/{path.name} isn't your home folder, because your username is {values['FIRST_USER_NAME']}."
             for path in (sorted(homes.iterdir()) if homes.is_dir() else []) if path.is_dir() and path.name != values["FIRST_USER_NAME"]]
+    if values["KERNEL"] == "custom":
+        from .kernel import check_files  # Not above, because it needs this module
+        notes += check_files(project)
     if values["SHARE_IMAGE"] == "1" and (own := shared_files(project)):
         notes.append(f"Everyone who gets this image also gets what is in {', '.join(own)}. Make sure that there are no passwords or keys in it.")
     return notes

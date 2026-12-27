@@ -11,6 +11,8 @@ from pathlib import Path
 from . import settings, setups, terminal
 from .build import BuildError, Stopped, give_to_user
 from .build import build as run_build
+from .build import build_kernel
+from .kernel import check_files
 from .prepare import ProjectError, check_project, make_splash
 from .splash import SplashError
 from .terminal import RUN, green, red, yellow
@@ -21,6 +23,7 @@ Usage: {RUN} [command]
   build    Build the image (default). Asks a few questions the first time.
   setup    Answer the questions again
   check    Check your settings without building
+  kernel   Build only your own kernel, to update a Pi that you already have
   preview  Save the boot animation as output/boot-preview.webp
   setups   List your saved setups, if you have several Pis
   use      Switch to another setup, or start a new one: use workshop
@@ -87,17 +90,38 @@ def build_image(values: settings.Values, project: Path) -> None:
     terminal.show_done(values, progress.result)
 
 
+def show_event(event: dict) -> None:
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
 def build_for_studio(project: Path) -> None:
     """Prints events, one JSON object per line, instead of text for people."""
-    def emit(event: dict) -> None:
-        print(json.dumps(event, ensure_ascii=False), flush=True)
-
     loaded, problems = load(project)
     if problems:
         raise BuildError(" ".join(problems))
     for note in loaded.notes + check_project(loaded.values, project):
-        emit({"type": "note", "text": note})
-    run_build(loaded.values, project, emit)
+        show_event({"type": "note", "text": note})
+    run_build(loaded.values, project, show_event)
+
+
+def kernel(project: Path, as_json: bool) -> None:
+    """Only needs the settings of the kernel, so it also works without a password and so on."""
+    loaded = settings.load(project / "config.env")
+    needed = ["ARCH", *(name for name in settings.SETTINGS if name.startswith("KERNEL"))]
+    values = loaded.values | {"KERNEL": "custom"}
+    if problems := loaded.errors + terminal.sentences({name: problem for name in needed if (problem := settings.problem_with(name, values[name]))}):
+        raise BuildError(" ".join(problems))
+    notes = check_files(project)
+    if as_json:
+        for note in notes:
+            show_event({"type": "note", "text": note})
+        build_kernel(values, project, show_event)
+        return
+    for note in notes:
+        print(f"{yellow('Note:')} {note}")
+    with terminal.Progress(verbose=os.environ.get("VERBOSE") == "1") as progress:
+        build_kernel(values, project, progress)
+    terminal.show_kernel(progress.result)
 
 
 def checked(project: Path) -> settings.Values:
@@ -186,7 +210,7 @@ def main() -> None:
     if command in ("help", "-h", "--help"):
         print(HELP, end="")
         return
-    if command not in ("build", "setup", "check", "preview", "setups", "use", "studio"):
+    if command not in ("build", "setup", "check", "kernel", "preview", "setups", "use", "studio"):
         print(HELP, end="", file=sys.stderr)
         raise SystemExit(1)
 
@@ -207,6 +231,8 @@ def main() -> None:
             ask_and_build(project)
         elif command == "use":
             use(project, setups.tidy(" ".join(arguments[1:])))
+        elif command == "kernel":
+            kernel(project, as_json)
         elif command == "build" and as_json:
             build_for_studio(project)
         else:
