@@ -6,6 +6,8 @@ import path from "node:path";
 
 const events = path.join(process.env.FAKE, "events");
 if (!existsSync(events)) writeFileSync(events, "");
+// After the test. One that stays keeps the connections of the app open, and then the tests never end
+setInterval(() => existsSync(process.env.FAKE) || process.exit(), 200);
 const read = () => readFileSync(events, "utf8").split("\n").filter(Boolean).map((line, i) => ({ id: i + 1, ...JSON.parse(line) }));
 
 http.createServer((request, response) => {

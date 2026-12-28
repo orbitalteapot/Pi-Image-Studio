@@ -95,7 +95,7 @@ export async function open(t, { mode, home, dark = false, env = {} } = {}) {
     self.crash();
     await self.stopStudio();
     await sleep(500); // Its helpers still write for a moment
-    if (!again) await rm(home, { recursive: true, force: true, maxRetries: 5 });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 }); // Also stops a Studio that started just now
   });
   return self;
 }
