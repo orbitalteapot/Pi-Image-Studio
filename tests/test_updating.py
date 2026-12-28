@@ -11,6 +11,7 @@ SCRIPT = ROOT / "builder/stage-custom/02-features/files/pi-update"
 FAKES = {
     "apt-get": '[ "$FAILS" != "${!#}" ]',
     "dpkg": "",
+    "dpkg-query": 'printf "installed ok bash\\nhalf-installed reinstreq sudo\\n$QUERY"',
     "systemctl": 'case "$2" in *"@$FAILS".service) exit 1 ;; *new.service) touch "$HERE/new.started" ;; esac',
     "sleep": "",
     "lslocks": 'if [ -e "$HERE/busy" ]; then echo /var/lib/apt/lists/lock; rm "$HERE/busy"; fi',
@@ -21,6 +22,8 @@ case "$*" in
     info) [ "$FAILS" != docker ] ;;
     ps*) app=$(basename "${!#}"); [[ $app == stopped || $* == *"$HERE/compose/linked" ]] || { echo "$app-1"; [ ! -e "$HERE/$app.started" ] || echo "$app-2"; } ;;
     *--help) echo "$HELP" ;;
+    *config) cat compose.yaml ;;
+    "compose pull --quiet web") [ -n "$PUBLISHED" ] ;;
     *" build "*) [ "$FAILS" != "$app-build" ] ;;
     *pull*) [ "$FAILS" != "$app-pull" ] ;;
     *.Image*) shift 3; for id; do echo "image-of-$id"; done ;;
@@ -93,12 +96,16 @@ class Updating(ProjectTest):
 
     def test_an_app_that_is_built_on_the_pi(self):
         self.apps("blog", "same")
-        (self.temporary / "compose/blog/compose.yaml").write_text("services:\n  web:\n    build: .\n    image: blog\n")
-        self.update("apps", HELP="  --ignore-buildable  Ignore images that can be built")
-        self.assertIn("compose pull --ignore-buildable --quiet\n", self.asked)
-        self.assertEqual(self.asked.count("compose build --pull --quiet\n"), 1)
-        self.update("apps")  # The older docker-compose
-        self.assertNotIn("--ignore", self.asked)
+        services = "services:\n  db:\n    image: mariadb\n    environment:\n      build: 1\n  web:\n    build:\n      context: .\n"
+        new = {"HELP": "  --ignore-buildable  Ignore images that can be built"}
+        for image, options, builds in (("", new, True), ("    image: blog\n", new, True), ("    image: blog\n", {}, True),
+                                       ("", new | {"PUBLISHED": "1"}, True), ("    image: blog\n", new | {"PUBLISHED": "1"}, False)):
+            with self.subTest(image=image, options=options):
+                (self.temporary / "compose/blog/compose.yaml").write_text(services + image)
+                self.update("apps", **options)
+                self.assertEqual("compose pull --ignore-buildable --quiet\n" in self.asked, "HELP" in options)
+                self.assertEqual(self.asked.count(" build "), builds)
+                self.assertEqual(self.asked.count("compose build --pull --quiet web\n"), builds)
         self.assertIn("Something didn't work: blog. ", self.update("apps", works=False, FAILS="blog-build"))
 
     def test_goes_on_when_something_fails(self):
@@ -137,6 +144,10 @@ class Updating(ProjectTest):
     def test_repairs_an_update_that_was_cut_off(self):
         self.update()
         self.assertRegex(self.asked, "apt-get .*--fix-broken full-upgrade")
+        self.assertNotIn("download", self.asked)
+        self.program("apt-get", f'#!/bin/sh\necho "apt-get $*" >> {self.temporary}/asked\n[ "$1" != download ] || touch dbus_2_arm64.deb\n')
+        self.update(QUERY="unpacked reinstreq dbus")
+        self.assertRegex(self.asked, r"(?s) update\n.*apt-get download dbus\ndpkg .*--unpack \./dbus_2_arm64\.deb\napt-get .*full-upgrade")
 
     def test_own_kernel(self):
         self.assertIn("Your own kernel (6.18.70-studio-rpi-v8) doesn't get updates", self.update(KERNEL="6.18.70-studio-rpi-v8"))

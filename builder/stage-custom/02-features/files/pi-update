@@ -50,6 +50,16 @@ wait_for_apt() {
 	done
 }
 
+# If the power went just after a package was unpacked, dpkg wants to unpack it again first, and apt doesn't do that
+unpack_again() {
+	local packages new
+	mapfile -t packages < <(dpkg-query --show --showformat '${db:Status-Status} ${db:Status-Eflag} ${binary:Package}\n' | sed -n 's/^unpacked reinstreq //p')
+	((${#packages[@]})) || return 0
+	new=$(mktemp -dp /var/tmp)
+	(cd "$new" && apt-get download "${packages[@]}" && dpkg --force-confdef --force-confold --force-depends --auto-deconfigure --unpack ./*.deb)
+	rm -r "$new"
+}
+
 update_system() {
 	local before
 	title "Updating the system. This can take a while, so don't turn the Pi off."
@@ -57,7 +67,7 @@ update_system() {
 	wait_for_apt
 	dpkg --force-confdef --force-confold --configure -a # If the power went during an earlier update. --fix-broken is for that too
 	# Without the first option it isn't a problem when the lists can't be downloaded
-	if apt-get -o APT::Update::Error-Mode=any update && apt-get -y -o DPkg::Lock::Timeout=600 --fix-broken full-upgrade; then
+	if apt-get -o APT::Update::Error-Mode=any update && unpack_again && apt-get -y -o DPkg::Lock::Timeout=600 --fix-broken full-upgrade; then
 		apt-get clean
 		echo "The system is up to date."
 	else
@@ -78,12 +88,25 @@ running() {
 	done | sort -u
 }
 
-# Downloads the newest version of an app. What is built on the Pi itself is built again
+# The services of an app that can be built on the Pi itself, and the name of their image if they have one
+buildable() {
+	docker compose config | awk '
+		/^  [^ ]/ { name = substr($1, 1, length($1) - 1) }
+		/^    build:/ { build[name] }
+		/^    image:/ { image[name] = $2 }
+		END { for (name in build) print name, image[name] }'
+}
+
+# Downloads the newest version of an app. Just like when an app starts for the first time, only what can't be downloaded is built
 download() {
-	local skip=()
-	! docker compose pull --help | grep -q -e --ignore-buildable || skip=(--ignore-buildable) # The older docker-compose skips it anyway
+	local skip=() service image
+	# The older docker-compose skips it anyway, and always builds what it can
+	! docker compose pull --help | grep -q -e --ignore-buildable || skip=(--ignore-buildable)
 	docker compose pull "${skip[@]}" "$@" || return
-	! grep -qE '^\s+build:' compose.yaml || docker compose build --pull "$@"
+	while read -ru 3 service image; do
+		((${#skip[@]})) && [[ $image ]] && docker compose pull --quiet "$service" 2> /dev/null && continue
+		docker compose build --pull "$@" "$service" || return
+	done 3< <(buildable)
 }
 
 update_app() {
