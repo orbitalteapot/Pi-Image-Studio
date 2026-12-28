@@ -22,6 +22,7 @@ if [[ -t 0 && -t 1 && -z $PI_UPDATE_SERVICE ]]; then
 	exec systemd-run --quiet --collect --wait --pty --description=pi-update --setenv=PI_UPDATE_SERVICE=1 "$(realpath "$0")" "$@"
 fi
 trap '' HUP
+[[ -t 0 ]] && asks=yes || asks= # Looks now, because the connection can be gone when it's time to ask
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 folder=/opt/compose
@@ -39,13 +40,34 @@ title() { printf '\n%s\n' "$*"; }
 # What the Pi starts with. If this changes, it needs a restart
 start_files() { find /boot/firmware -maxdepth 1 -type f \( -name 'kernel*' -o -name 'initramfs*' -o -name '*.elf' \) -printf '%f %T@\n' 2> /dev/null | sort; }
 
+# The Pi can be busy with its own updates, or the desktop with looking for new ones. Most of apt stops when it can't have its locks
+wait_for_apt() {
+	local try
+	for try in {1..120}; do
+		lslocks --noheadings --output PATH | grep -qE '^/var/lib/(apt/lists|dpkg)/lock' || return
+		((try > 1)) || echo "The Pi is busy with other updates. This goes on when they are done."
+		sleep 5
+	done
+}
+
+# If the power went just after a package was unpacked, dpkg wants to unpack it again first, and apt doesn't do that
+unpack_again() {
+	local packages new
+	mapfile -t packages < <(dpkg-query --show --showformat '${db:Status-Status} ${db:Status-Eflag} ${binary:Package}\n' | sed -n 's/^unpacked reinstreq //p')
+	((${#packages[@]})) || return 0
+	new=$(mktemp -dp /var/tmp)
+	(cd "$new" && apt-get download "${packages[@]}" && dpkg --force-confdef --force-confold --force-depends --auto-deconfigure --unpack ./*.deb)
+	rm -r "$new"
+}
+
 update_system() {
 	local before
 	title "Updating the system. This can take a while, so don't turn the Pi off."
 	before=$(start_files)
-	dpkg --force-confdef --force-confold --configure -a # If the power went during an earlier update
-	# Without the first option it isn't a problem when the lists can't be downloaded. The second one waits for the automatic updates
-	if apt-get -o APT::Update::Error-Mode=any update && apt-get -y -o DPkg::Lock::Timeout=600 full-upgrade; then
+	wait_for_apt
+	dpkg --force-confdef --force-confold --configure -a # If the power went during an earlier update. --fix-broken is for that too
+	# Without the first option it isn't a problem when the lists can't be downloaded
+	if apt-get -o APT::Update::Error-Mode=any update && unpack_again && apt-get -y -o DPkg::Lock::Timeout=600 --fix-broken full-upgrade; then
 		apt-get clean
 		echo "The system is up to date."
 	else
@@ -58,11 +80,37 @@ update_system() {
 	fi
 }
 
-# Which containers of an app run, or try to
-running() { docker ps --quiet --no-trunc --filter "label=com.docker.compose.project.working_dir=$folder/$1" | sort; }
+# Which containers of an app run, or try to. Docker Compose can know the folder by another path, if it's a link to another drive
+running() {
+	local path
+	for path in "$folder/$1" "$(realpath "$folder/$1")"; do
+		docker ps --quiet --no-trunc --filter "label=com.docker.compose.project.working_dir=$path"
+	done | sort -u
+}
+
+# The services of an app that can be built on the Pi itself, and the name of their image if they have one
+buildable() {
+	docker compose config | awk '
+		/^  [^ ]/ { name = substr($1, 1, length($1) - 1) }
+		/^    build:/ { build[name] }
+		/^    image:/ { image[name] = $2 }
+		END { for (name in build) print name, image[name] }'
+}
+
+# Downloads the newest version of an app. Just like when an app starts for the first time, only what can't be downloaded is built
+download() {
+	local skip=() service image
+	# The older docker-compose skips it anyway, and always builds what it can
+	! docker compose pull --help | grep -q -e --ignore-buildable || skip=(--ignore-buildable)
+	docker compose pull "${skip[@]}" "$@" || return
+	while read -ru 3 service image; do
+		((${#skip[@]})) && [[ $image ]] && docker compose pull --quiet "$service" 2> /dev/null && continue
+		docker compose build --pull "$@" "$service" || return
+	done 3< <(buildable)
+}
 
 update_app() {
-	local app=$1 before quiet=()
+	local app=$1 before images quiet=()
 	title "$app"
 	before=$(running "$app")
 	if [[ -z $before ]]; then
@@ -73,11 +121,12 @@ update_app() {
 	[[ -t 1 ]] || quiet=(--quiet) # Otherwise the log gets hundreds of lines
 	# Once more, because the internet can be gone for a moment when Pi-hole or a VPN was just updated.
 	# And the older docker-compose stops when it wants to show its progress and the connection is lost
-	if ! docker compose pull "${quiet[@]}" && ! { sleep 20 && docker compose pull --quiet; }; then
+	if ! download "${quiet[@]}" && ! { sleep 20 && download --quiet; }; then
 		failed+=("$app")
 		echo "Couldn't download the new version, so the old one stays."
 		return
 	fi
+	images=$(xargs docker inspect --format '{{.Image}}' <<< "$before")
 	if ! systemctl restart "compose@$app.service"; then # Only starts what has a new version
 		failed+=("$app")
 		echo "It doesn't start. To see why: sudo journalctl -u compose@$app"
@@ -85,8 +134,10 @@ update_app() {
 		echo "It was up to date already."
 	else
 		updated+=("$app")
-		docker image prune --force > /dev/null # Before the next download, because cards can be small
-		echo "It has a new version, and the old one is removed."
+		# Removes the old version before the next download, because cards can be small. Docker refuses to remove what is still used
+		xargs docker image rm <<< "$images" > /dev/null 2>&1
+		docker image prune --force > /dev/null
+		echo "It has a new version now."
 	fi
 }
 
@@ -122,11 +173,14 @@ has_apps() { compgen -G "$folder/*/compose.yaml" > /dev/null; }
 [[ $1 == apps ]] || update_system
 if [[ $1 != system ]] && has_apps; then
 	answer=y
-	if [[ -z $1 && -t 0 ]]; then
+	if [[ -z $1 && $asks ]]; then
 		title "Next are your Docker apps: $(cd "$folder" && printf '%s\n' */compose.yaml | sed 's|/.*||' | paste -sd ' ')"
 		echo "Each one downloads its newest version, and is away for a moment if there is one. A big new version can"
 		echo "change the data of an app, and then there is no way back. To save everything first, type n and run pi-backup."
-		read -rp "Update the apps now? [Y/n] " answer
+		answer="?"
+		until [[ ${answer,,} =~ ^(|y|yes|n|no)$ ]]; do
+			read -rp "Update the apps now? [Y/n] " answer || answer=no # The connection is lost, for example
+		done
 	fi
 	if [[ ${answer,,} == n* ]]; then
 		echo "The apps stay as they are. To update them later: pi-update apps"

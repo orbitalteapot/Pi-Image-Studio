@@ -191,6 +191,16 @@ class OnThePi(ProjectTest):
         self.assertIn("Until then, the Pi works as before", self.start("name = my pi"))
         self.assertFalse(self.is_waiting())
 
+    def test_wifi_that_was_turned_off(self):
+        self.start("password = x")
+        state = self.pi / "var/lib/NetworkManager/NetworkManager.state"
+        state.parent.mkdir(parents=True)
+        state.write_text("[main]\nWirelessEnabled=false\n")
+        self.start("password = y")
+        self.assertIn("WirelessEnabled=false", state.read_text())
+        self.start("wifi name = Home")
+        self.assertIn("WirelessEnabled=true", state.read_text())
+
     def test_power_cut_at_every_moment(self):
         """Stops at each write and each program in turn. The next start always finishes the job."""
 
