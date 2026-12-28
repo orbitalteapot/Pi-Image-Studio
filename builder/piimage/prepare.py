@@ -295,7 +295,8 @@ def prepare(values: Values, project: Path, out: Path) -> None:
     (out / "rootfs").mkdir()
     (out / "rootfs").chmod(0o755)
 
-    shell = {name: value for name, value in values.items() if SETTINGS[name].kind != "secret"}
+    # KERNEL also means something to Raspberry Pi's own scripts: they would leave every new kernel out of the boot folder
+    shell = {name: value for name, value in values.items() if SETTINGS[name].kind != "secret" and name != "KERNEL"}
     shell |= {
         "HAS_DESKTOP": "0" if values["IMAGE_TYPE"] == "lite" else "1",
         "HAS_SPLASH": "1" if values["SPLASH"] in THEMES else "0",

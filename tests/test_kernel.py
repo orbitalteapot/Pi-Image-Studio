@@ -15,7 +15,7 @@ from support import ProjectTest, values
 
 from piimage import build, cli, kernel, settings, terminal
 from piimage.kernel import KernelError, Text
-from piimage.prepare import check_project
+from piimage.prepare import check_project, prepare
 
 # Answers like builder/kernel/menu.c does with a real kernel, for a few options
 PROGRAM = r"""
@@ -139,6 +139,11 @@ class Options(KernelTest):
         self.assertIn("b.diff isn't used", notes[1])
         self.assertIn("c.PATCH isn't used", notes[2])
         self.assertEqual(check_project(values(), self.project), [])
+
+
+    def test_settings_do_not_confuse_raspberry_pis_scripts(self):
+        prepare(values(KERNEL="custom", SPLASH="default"), self.project, self.temporary / "prepared")
+        self.assertNotRegex((self.temporary / "prepared/settings").read_text(), "(?m)^KERNEL=")
 
 
 class Models(KernelTest):
