@@ -29,6 +29,11 @@ RETIRED = {"RELEASE", "USE_QCOW2", "BASE_QCOW2_SIZE", "STAGE_LIST", "KEYBOARD_LA
 TOO_OLD = {"wheezy", "jessie", "stretch", "buster", "bullseye"}
 KERNEL_SOURCE = "https://github.com/raspberrypi/linux"
 
+# As for apt: a name, and what you can write after it: python3-pip, zlib1g:armhf, vim=2:9.1.1230-2
+PACKAGE = r"[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?([=/][A-Za-z0-9.+:~-]+)?"
+CONFIG_LINE = r"#.*|\[[^\[\]]+\]|(include|initramfs) \S.*|\w+(:\d)?=(\S.*)?"
+CONFIG_LINE_LENGTH = 98  # The Pi ignores what comes after that
+
 Values = dict[str, str]
 
 
@@ -36,7 +41,7 @@ Values = dict[str, str]
 class Setting:
     name: str
     label: str
-    kind: str = "text"  # text, secret, bool, choice, colour, list
+    kind: str = "text"  # text, secret, bool, choice, colour, list, words (with spaces between them), lines (with ; between them)
     default: str = ""
     help: str = ""
     options: tuple[tuple[str, str, str], ...] = ()  # value, label, explanation
@@ -147,8 +152,27 @@ def check_kernel_version(value: str) -> str | None:
     return None if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/+-]{0,99}", value) and ".." not in value else "must be recommended, or a branch, tag or commit such as rpi-6.18.y"
 
 
+def check_packages(value: str) -> str | None:
+    wrong = next((name for name in split_list(value) if not re.fullmatch(PACKAGE, name)), None)
+    return f'can\'t have "{wrong}". Write the names in small letters with spaces between them, such as git python3-pip' if wrong else None
+
+
+def check_config_lines(value: str) -> str | None:
+    for line in split_lines(value):
+        if not line.isprintable() or not re.fullmatch(CONFIG_LINE, line):
+            return f'can\'t have "{line}". Write each line like dtoverlay=imx219, or [pi5] for lines that are only for a Pi 5'
+        if len(line.encode()) > CONFIG_LINE_LENGTH and not line.startswith("#"):
+            return f'can\'t have "{line[:30]}...", because it\'s too long. The Pi only reads the first {CONFIG_LINE_LENGTH} characters of a line'
+    return None
+
+
 def split_list(value: str) -> list[str]:
     return [item for item in re.split(r"[ ,]+", value.strip()) if item]
+
+
+def split_lines(value: str) -> list[str]:
+    """config.env has one line for each setting, so there is a ; between the lines of this one."""
+    return [line.strip() for line in value.split(";") if line.strip()]
 
 
 ON_OFF = matches("[01]", "must be 1 (on) or 0 (off)")
@@ -286,6 +310,12 @@ GROUPS: tuple[Group, ...] = (
         switch("FAIL2BAN", "Block repeated wrong passwords", "Uses Fail2ban", needs=("ENABLE_SSH", ("1",))),
         switch("REDUCE_WRITES", "Make the SD card last longer", "Extra memory comes from compression only, never from the card"),
         switch("KEEP_LOGS", "Keep logs after a restart", "Normally they are only in memory. Helps to find out why a Pi stopped", advanced=True),
+    )),
+    Group("extras", "Your extras", "For what the other settings don't have", (
+        Setting("EXTRA_PACKAGES", "Extra packages", "words", placeholder="git python3-pip", check=check_packages,
+                help="Programs from Debian and Raspberry Pi, with spaces between them. You can search on https://packages.debian.org"),
+        Setting("EXTRA_CONFIG", "Extra lines for config.txt", "lines", placeholder="dtoverlay=imx219; dtparam=audio=off", check=check_config_lines,
+                help="Many HATs, cameras and screens need one. Put a ; between two lines"),
     )),
     Group("advanced", "Advanced", "Most people never need these", (
         Setting("IMG_NAME", "Image file name", help="Empty = the Pi's name", advanced=True, check=matches(r"[A-Za-z0-9._-]{1,100}", "can only contain letters, numbers, dots, - and _, and at most 100 of them")),

@@ -115,6 +115,7 @@ You always get the newest version, also when Raspberry Pi moves to a new one. Th
 - **Look**: desktop background, dark mode, a dock, and a dashboard that greets you when you log in.
 - **Network**: Wi-Fi, a fixed IP address, or a hotspot made by the Pi itself.
 - **Hardware**: I2C, SPI, serial port, fan, a turned screen and more.
+- **Your extras**: any other package, and lines for `config.txt`, such as `dtoverlay=imx219` for a camera. See [below](#add-your-own-packages-files-and-commands).
 - **Security**: automatic updates, a firewall, SSH keys (as many as you like) and blocking of repeated wrong passwords.
 
 <details>
@@ -185,11 +186,18 @@ Everything in your `customize` folder is in the image too, so check that there a
 
 ## Add your own packages, files and commands
 
-Everything in the `customize` folder goes into the image:
+Go to **Your extras** in Studio:
+
+- **Extra packages**: names from [packages.debian.org](https://packages.debian.org), such as `git python3-pip`. Studio looks if they exist before the long part of the build. If you made a typing mistake, it says which name is wrong.
+- **Extra lines for config.txt**: many HATs, cameras and screens need one. They come after the other settings, for every model. Write `[pi5]` above lines that are only for a Pi 5.
+
+In `config.env` they are `EXTRA_PACKAGES="git python3-pip"` and `EXTRA_CONFIG="dtoverlay=imx219; dtparam=audio=off"`, with a `;` between two lines. Each setup has its own.
+
+Everything in the `customize` folder also goes into the image, for all your setups:
 
 | Put it here | What happens |
 | --- | --- |
-| `customize/packages.txt` | These packages are installed, one per line |
+| `customize/packages.txt` | More packages, one per line |
 | `customize/files/` | Copied to the same place on the Pi: `customize/files/etc/motd` becomes `/etc/motd` |
 | `customize/apps/` | Your own Docker apps: one folder for each, with a `compose.yaml` in it |
 | `customize/setup.sh` | Runs inside the image while it is built, as root |

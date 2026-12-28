@@ -1,5 +1,5 @@
 #!/bin/bash -e
-# Installs the packages of the apps, the features and customize/packages.txt.
+# Installs the packages of the apps and the features, and the ones that the user asks for.
 source ../functions.sh
 
 LEAN="$(cat "${PREPARED_DIR}/packages-lean")"

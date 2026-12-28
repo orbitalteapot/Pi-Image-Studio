@@ -29,7 +29,7 @@ export function textField(setting, change) {
 /** Public keys, each on its own line here. In config.env there is a comma between them. */
 export function keysField(setting, change) {
   const area = h("textarea", {
-    id: id(setting), rows: "3", placeholder: setting.placeholder, "aria-describedby": described(setting), autocomplete: "off", autocapitalize: "none", spellcheck: "false",
+    id: id(setting), class: "keys", rows: "3", placeholder: setting.placeholder, "aria-describedby": described(setting), autocomplete: "off", autocapitalize: "none", spellcheck: "false",
     oninput: () => change(setting.name, joined()),
   });
   const joined = () => area.value.split("\n").map((line) => line.trim()).filter(Boolean).join(", ");
@@ -37,6 +37,19 @@ export function keysField(setting, change) {
     node: area,
     show: (value) => { if (joined() !== value) area.value = value.replace(/[\s,;]+(?=(?:ssh|ecdsa|sk)-[a-z0-9@.-]+\s+(?:AAAA|[A-Za-z0-9+/]{16}))/g, "\n"); },
   };
+}
+
+/** A box for more than one word or line. config.env has it on one line: with spaces, or with ; between the lines. */
+export function boxField(setting, change) {
+  const lines = setting.kind === "lines";
+  const separate = (value) => value.split(lines ? /\s*[\n;]\s*/ : /[\s,]+/).filter(Boolean);
+  const read = () => separate(input.value.trim()).join(lines ? "; " : " ");
+  const input = h("textarea", {
+    id: id(setting), class: lines ? "code" : null, rows: lines ? 4 : 2, placeholder: separate(setting.placeholder).join(lines ? "\n" : " "),
+    "aria-describedby": described(setting), autocomplete: "off", autocapitalize: "none", spellcheck: "false", oninput: () => change(setting.name, read()),
+  });
+  // Not while you type an empty line, which means nothing yet
+  return { node: input, show: (value) => { if (read() !== value) input.value = lines ? separate(value).join("\n") : value; } };
 }
 
 /** null means: keep the saved password, which the browser never gets to see. */

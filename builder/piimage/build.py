@@ -21,11 +21,12 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, suppress
 from datetime import date, datetime
+from functools import lru_cache
 from pathlib import Path
 
 from . import images, packages, ssh_keys
 from .apps import APPS
-from .prepare import BUILDER, all_apps, effective, prepare
+from .prepare import BUILDER, all_apps, effective, own_packages, prepare
 from .settings import SETTINGS, TOO_OLD, Values, keyboards
 from .start_page import write_start_page
 
@@ -65,10 +66,10 @@ EMULATORS = {
 
 # What went wrong, in plain words. The end of the log is searched for these.
 REASONS = (
-    (r"(?:E|Error): Unable to locate package (\S+)", r'There is no package called "\1". Check the spelling in customize/packages.txt.'),
-    (r"(?:E|Error): Package '(\S+)' has no installation candidate", r'The package "\1" isn\'t available for this system. Remove it from customize/packages.txt.'),
+    (r"(?:E|Error): Unable to locate package (\S+)", r'There is no package called "\1". Check the spelling of your extra packages.'),
+    (r"(?:E|Error): Package '(\S+)' has no installation candidate", r'The package "\1" isn\'t available for this system. Remove it from your extra packages.'),
     (r"(?:E|Error): Version '(\S+)' for '(\S+)' was not found",
-     r'Version \1 of the package "\2" isn\'t available. Write only the name in customize/packages.txt to get the newest one.'),
+     r'Version \1 of the package "\2" isn\'t available. Write only the name to get the newest one.'),
     (r"No space left on device", "The disk is full. Make room on your computer, or give Docker more disk space in its settings."),
     (r"Temporary failure resolving|Could not resolve|Failed to fetch|Failed getting release|Couldn't download|Connection timed out|Unable to connect",
      "A download failed. Check your internet connection and try again."),
@@ -308,21 +309,29 @@ def make_ready(pigen: Path, proxy: str) -> None:
 
 
 def check_release(values: Values, project: Path, pigen: Path, emit: Emit) -> None:
-    """This project is tested with one version of Raspberry Pi OS. For any other one, looks first what it doesn't have."""
-    release, tested = release_of(pigen), release_of(tested_pigen(values["ARCH"])[0])
-    if not release or release == tested:
+    """Looks first if the packages that the user asks for exist. This project is tested with one version of
+    Raspberry Pi OS. For any other one, also looks what else it doesn't have."""
+    arch, release, tested = values["ARCH"], release_of(pigen), release_of(tested_pigen(values["ARCH"])[0])
+    if not release:
         return
-    if values["OS_VERSION"] == "newest":
+    another = release != tested
+    if another and values["OS_VERSION"] == "newest":
         emit({"type": "note", "text": f"Raspberry Pi has a new version: this image is Raspberry Pi OS {release}. This project was tested with {tested}. "
                                       f'If something doesn\'t work, choose {tested} as the version (OS_VERSION="{tested}").'})
-    if values["ENABLE_CLOUD_INIT"] == "1" and not any(pigen.glob("stage*/*cloud-init*")):
+    if another and values["ENABLE_CLOUD_INIT"] == "1" and not any(pigen.glob("stage*/*cloud-init*")):
         emit({"type": "note", "text": f"Raspberry Pi OS {release} doesn't come with cloud-init, so this image doesn't have it."})
-    if known := packages.available(release, values["ARCH"], values["APT_PROXY"], WORK):
-        try:
-            for note in packages.fit(values, project, all_apps(values, project), release, known, PREPARED):
+
+    @lru_cache  # An archive that doesn't answer is only asked once
+    def names(arch: str) -> set[str] | None:
+        return packages.available(pigen, release, arch, values["APT_PROXY"], WORK)
+
+    try:
+        packages.check_own(own_packages(values, project), arch, release, names)
+        if another and (known := names(arch)):
+            for note in packages.fit(values, all_apps(values, project), release, known, PREPARED):
                 emit({"type": "note", "text": note})
-        except packages.Missing as problem:
-            raise BuildError(str(problem)) from None
+    except packages.Missing as problem:
+        raise BuildError(str(problem)) from None
 
 
 def pigen_environment(values: Values, project: Path, image_name: str, pigen: Path, commit: str) -> dict[str, str]:

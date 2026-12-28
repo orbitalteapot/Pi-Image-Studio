@@ -279,7 +279,7 @@ def show_summary(values: Values, project: Path) -> None:
     if len(all_names(project)) > 1:
         lines.insert(0, ("Setup", in_use(project)))
     if packages := package_list(project / "customize/packages.txt"):
-        lines.append(("Your packages", " ".join(packages)))
+        lines.append(("In packages.txt", " ".join(packages)))
     if values["KERNEL"] == "custom":
         for label, found in (("Kernel options", read_options(project)), ("Kernel patches", patches(project))):
             if found:

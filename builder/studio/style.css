@@ -208,7 +208,9 @@ input[type="text"], input[type="password"], textarea, select {
   border-radius: 7px;
   padding: 8px 11px;
 }
-textarea { display: block; resize: vertical; field-sizing: content; min-height: 4.2em; max-height: 16em; font: 0.85rem/1.55 var(--mono); word-break: break-all; }
+textarea { display: block; resize: vertical; line-height: 1.5; }
+textarea.keys { field-sizing: content; min-height: 4.2em; max-height: 16em; font: 0.85rem/1.55 var(--mono); word-break: break-all; }
+textarea.code { white-space: pre; overflow-x: auto; }
 input::placeholder, textarea::placeholder { color: var(--soft); opacity: 0.85; }
 input:focus-visible, textarea:focus-visible { outline-offset: -1px; }
 .wrong input[type="text"], .wrong input[type="password"], .wrong textarea { border-color: var(--wrong); }

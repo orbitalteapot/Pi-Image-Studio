@@ -70,8 +70,11 @@ class Checking(unittest.TestCase):
         for name, value in (
             ("FIRST_USER_NAME", "pi"), ("TARGET_HOSTNAME", "my-pi4"), ("WPA_PASSWORD", ""), ("WPA_PASSWORD", 'a b;"\\$`12'),
             ("WPA_COUNTRY", "NO"), ("TIMEZONE_DEFAULT", "America/Argentina/Buenos_Aires"), ("LOCALE_DEFAULT", "nb_NO.UTF-8"),
-            ("KEYBOARD_KEYMAP", "no"),
             ("KIOSK_URL", "https://example.com/a?b=1&c=$d#e"), ("STATIC_IP", "192.168.1.50/24"), ("STATIC_IP", "192.168.1.0/16"), ("STATIC_IP", "192.168.1.2/30"), ("STATIC_DNS", "1.1.1.1, 9.9.9.9"),
+            ("KEYBOARD_KEYMAP", "no"),
+            ("EXTRA_PACKAGES", "git, g++  libc6:armhf vim=2:9.1-1~x"),
+            ("EXTRA_CONFIG", "# Camera; dtoverlay=imx219,rotation=0;[pi5]; hdmi_cvt:1=800 480 60; gpio=17=op,dh;dtoverlay=;"),
+            ("EXTRA_CONFIG", "[boot_partition=1];[gpio4=1];include more.txt;initramfs my.img followkernel;# " + "x" * 99),
         ):
             self.assertIsNone(settings.problem_with(name, value), f"{name}={value}")
 
@@ -85,6 +88,9 @@ class Checking(unittest.TestCase):
             ("KIOSK_URL", "https://example.com/"), ("WPA_ESSID", "Home\u2028"), ("FIRST_USER_PASS", "\x1cpass"),
             ("APPS", "docker nothing"), ("FIRST_USER_PASS", "two\nlines"), ("FIRST_USER_PASS", "x" * 257), ("STATIC_IP", "192.168.1.50"),
             ("STATIC_IP", "192.168.1.0/24"), ("STATIC_IP", "192.168.1.255/24"), ("STATIC_IP", "10.0.255.255/16"), ("STATIC_IP", "192.168.1.7/30"),
+            ("EXTRA_PACKAGES", "git Vim"), ("EXTRA_PACKAGES", "git; id"), ("EXTRA_PACKAGES", "--yes"), ("EXTRA_PACKAGES", "$(id)"),
+            ("EXTRA_CONFIG", "imx219"), ("EXTRA_CONFIG", "dtoverlay imx219"), ("EXTRA_CONFIG", "dtoverlay = imx219"), ("EXTRA_CONFIG", "[pi5"),
+            ("EXTRA_CONFIG", "a=1\nb=2"), ("EXTRA_CONFIG", "a=\x1b[0m"), ("EXTRA_CONFIG", "a=1;dtoverlay=" + "x" * 89),
         ):
             self.assertIsNotNone(settings.problem_with(name, value), f"{name}={value}")
 

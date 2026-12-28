@@ -66,7 +66,9 @@ def secrets_of(values: Values, setup: str) -> list[str]:
     found = {setup}
     for name, setting in SETTINGS.items():
         value = values[name].strip()
-        if setting.kind in ("text", "secret") and value != setting.default and name not in HARMLESS:
+        if setting.kind == "lines":
+            found |= {line.strip() for line in value.split(";")}
+        elif setting.kind in ("text", "secret") and value != setting.default and name not in HARMLESS:
             found.add(value)
             if name in WITH_PARTS:
                 found |= {part for part in re.split(r"[\s/@:,;?&=#]+", value) if len(part) > 3 and part.lower() not in COMMON_PARTS}
