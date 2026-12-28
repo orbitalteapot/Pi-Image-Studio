@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import stat
 import sys
 import threading
@@ -109,6 +110,17 @@ class SecurityTest(StudioTest):
         self.assertEqual(self.ask("POST", "/api/upload/logo", b"x", Content_Length=str(26 * 1024 * 1024))[0], 413)
         self.assertEqual(self.ask("POST", "/api/check", b"x" * (studio.MAX_JSON + 1))[0], 413)
         self.assertEqual(self.ask("POST", "/api/check", b"x", Content_Length="-1")[0], 411)
+
+    def test_answer_to_a_large_file_arrives(self):
+        """Also when the browser is still sending it."""
+        for _ in range(20):
+            connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=30)
+            with connection, connection.makefile("rb") as answer:
+                connection.sendall(f"POST /api/check HTTP/1.1\r\nHost: {self.host}\r\nX-Pi-Image: 1\r\nContent-Length: {studio.MAX_JSON * 8}\r\n\r\n".encode())
+                self.assertIn(b" 413 ", answer.readline())
+                for _ in range(8):
+                    connection.sendall(b"x" * studio.MAX_JSON)
+                self.assertIn(b"too large", answer.read())
 
     def test_strange_requests(self):
         for body in (b"{", b"[]", b'"x"', b'{"values": []}', b'{"values": {"PATH": "x"}}', b'{"values": {"ARCH": 1}}', b'{"values": {"ARCH": null}}',
@@ -452,8 +464,8 @@ class FakeKernel:
             raise builder.BuildError("There is nothing at this address.")
         return {"recommended": "rpi-6.18.y", "branches": [], "tags": [], "fresh": True}
 
-    def models(self, _arch: str) -> list[dict]:
-        return [{"key": "v8", "label": "Pi 4"}, {"key": "2712", "label": "Pi 5"}]
+    def models(self, _arch: str, version: str = "newest", pigen: str = "newest") -> list[dict]:
+        return [{"key": "v8", "label": "Pi 4"}, {"key": "2712", "label": "Pi 5"}, *([{"key": "2812", "label": "Pi 6"}] if (version, pigen) == ("newest", "newest") else [])]
 
     def parse_options(self, text: str) -> dict[str, str]:
         return dict(line.removeprefix("CONFIG_").split("=", 1) for line in text.splitlines() if line.startswith("CONFIG_"))
@@ -497,7 +509,10 @@ class KernelTest(StudioTest):
         self.assertIn("nothing", self.json("GET", "/api/kernel/versions?source=https://example.com/gone", status=502)["error"])
         self.json("GET", "/api/kernel/versions?source=--upload-pack=x", status=400)
         self.assertEqual(self.json("GET", "/api/kernel/models?arch=armhf")["models"][0]["key"], "v8")
-        self.json("GET", "/api/kernel/models?arch=../x", status=400)
+        for query, last in (("arch=arm64", "2812"), ("version=trixie", "2712"), ("pigen=tested", "2712")):  # Of the image that will be made
+            self.assertEqual(self.json("GET", f"/api/kernel/models?{query}")["models"][-1]["key"], last)
+        for query in ("arch=../x", "version=../x", "pigen=x"):
+            self.json("GET", f"/api/kernel/models?{query}", status=400)
         with mock.patch.object(builder, "os_versions", lambda arch: {"newest": arch, "older": [], "fresh": True}, create=True):
             self.assertEqual(self.json("GET", "/api/os-versions?arch=arm64")["newest"], "arm64")
 

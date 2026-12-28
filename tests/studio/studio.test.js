@@ -261,6 +261,11 @@ test("the versions of the kernel come when there is internet again", async (t) =
   await page.locator("#field-KERNEL_VERSION option", { hasText: "6.18, recommended" }).waitFor({ state: "attached" });
   await it.row("KERNEL_MODELS").getByLabel("Pi 5").waitFor();
   assert.equal(await page.getByText("Couldn't reach github.com").count(), 0);
+  // The older pi-gen can have other models
+  const asked = page.waitForRequest(/kernel\/models\?.*pigen=tested/);
+  await page.evaluate(() => { for (const part of document.querySelectorAll("#sections details")) part.open = true; });
+  await it.choose("PIGEN_VERSION", /^Tested/);
+  await asked;
   it.noErrors();
 });
 

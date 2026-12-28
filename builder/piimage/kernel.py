@@ -33,7 +33,7 @@ from .prepare import BUILDER, read_text
 from .settings import KERNEL_SOURCE, SETTINGS, Values, split_list
 
 OPTIONS_FILE = "customize/kernel/kernel.config"
-RECIPE = 2  # Change it when packages have to be built again because of a change in this file
+RECIPE = 3  # Change it when packages have to be built again because of a change in this file
 OLDEST = (5, 15)  # The compilers here can't build much older versions, and their options can't be shown
 
 # For compiling for every model, on an ordinary PC and on an ARM computer. The last line is for options
@@ -281,9 +281,12 @@ def options_file(arch: str, name: str) -> Path:
     return place("linux", "arch", arch, "configs", f"{name}_defconfig")
 
 
-def targets(arch: str, version: str = "newest") -> list[Target]:
-    folders = (build.WORK / "pi-gen" / f"{version}-{arch}", build.WORK / "pi-gen" / arch)
-    pigen = next((folder for folder in folders if (folder / ".complete").exists()), None) or build.tested_pigen(arch)[0]
+def targets(arch: str, version: str = "newest", pigen: str = "newest") -> list[Target]:
+    """Of the pi-gen that the image is made with, as in choose_pigen in build.py, but only what is on this computer."""
+    folders = () if (version, pigen) == ("newest", "tested") else (build.WORK / "pi-gen" / f"{version}-{arch}", build.WORK / "pi-gen" / arch)
+    # The newest one can have another version already
+    found = (folder for folder in folders if (folder / ".complete").exists() and version in ("newest", build.release_of(folder)))
+    pigen = next(found, build.tested_pigen(arch)[0])
     try:
         text = (pigen / "stage0/02-firmware/01-packages").read_text()
     except OSError:
@@ -292,13 +295,17 @@ def targets(arch: str, version: str = "newest") -> list[Target]:
     return [Target(key, MODELS.get((arch, key), f"Kernel {key}"), arch) for key in dict.fromkeys(keys)]
 
 
-def models(arch: str, version: str = "newest") -> list[dict[str, str]]:
+def models(arch: str, version: str = "newest", pigen: str = "newest") -> list[dict[str, str]]:
     """version is that of Raspberry Pi OS. An older one can have other models."""
-    return [{"key": target.key, "label": target.label} for target in targets(arch, version)]
+    return [{"key": target.key, "label": target.label} for target in targets(arch, version, pigen)]
+
+
+def every_target(values: Values) -> list[Target]:
+    return targets(values["ARCH"], values["OS_VERSION"], values["PIGEN_VERSION"])
 
 
 def chosen_targets(values: Values) -> list[Target]:
-    every = targets(values["ARCH"], values["OS_VERSION"])
+    every = every_target(values)
     wanted = split_list(values["KERNEL_MODELS"])
     if unknown := [key for key in wanted if key not in {target.key for target in every}]:
         raise KernelError(f"There is no kernel called {' or '.join(unknown)} for this image. Choose from: {', '.join(target.key for target in every)}.")
@@ -402,15 +409,13 @@ def get_tools(job: Job, proxy: str = "") -> None:
     folder = place("tools", f"{codename}-{platform.machine()}")
     for name in ("lists", "archives"):
         (folder / name / "partial").mkdir(parents=True, exist_ok=True)
-    # This container can be stopped at any moment. So files are safe on the disk before dpkg says so, and without
-    # a pty dpkg stops together with apt
-    apt = ["apt-get", "-o", f"Dir::State::Lists={folder}/lists", "-o", f"Dir::Cache::Archives={folder}/archives", "-o", "APT::Keep-Downloaded-Packages=true",
-           "-o", "Acquire::Retries=3", "-o", "Dpkg::Options::=--no-force-unsafe-io", "-o", "Dpkg::Use-Pty=0", *(["-o", f"Acquire::http::Proxy={proxy}"] if proxy else [])]
+    apt = [*build.APT, "-o", f"Dir::State::Lists={folder}/lists", "-o", f"Dir::Cache::Archives={folder}/archives", "-o", "APT::Keep-Downloaded-Packages=true",
+           *(["-o", f"Acquire::http::Proxy={proxy}"] if proxy else [])]
     failed = "Couldn't install the tools to build a kernel. Check your internet connection and try again."
     environment = tidy_environment(DEBIAN_FRONTEND="noninteractive")
-    install = [*apt, "install", "-y", "--no-install-recommends", "--fix-broken", *TOOLS]
-    with suppress(KernelError):  # What was stopped halfway the last time. apt does the rest
-        job.run("dpkg", "--configure", "-a", failed=failed, environment=environment)
+    install = [*apt, *build.INSTALL, *TOOLS]
+    with suppress(KernelError):
+        job.run(*build.REPAIR, failed=failed, environment=environment)
     if (folder / ".complete").exists():
         with suppress(KernelError):  # The kept packages may be too old for a new version of this container
             job.run(*install, failed=failed, environment=environment)
@@ -928,7 +933,7 @@ class Kernels:
     def __init__(self, values: Values, project: Path, flavours: list[str] | None = None):
         self.values = values = values if flavours is None else values | {"KERNEL_MODELS": " ".join(flavours)}
         self.project = project
-        self.targets, self.every = chosen_targets(values), targets(values["ARCH"], values["OS_VERSION"])
+        self.targets, self.every = chosen_targets(values), every_target(values)
         self.source = values["KERNEL_SOURCE"] or KERNEL_SOURCE
         self.name, self.commit, self.fresh = find_commit(self.source, values["KERNEL_VERSION"] or "recommended")
         self.options, self.patches = read_options(project), patches(project)
@@ -978,7 +983,9 @@ class Kernels:
                 emit({"type": "note", "text": note if len(labels) == len(self.targets) else f"{note} ({', '.join(labels)})"})
             ready = {target: place("packages", target.folder, about["file"]) for target, about in zip(self.targets, made, strict=True) if about["file"]}
             others = [target.label for target in self.every if target not in ready]
-            if others and (self.patches or self.values["KERNEL_VERSION"] not in ("", "recommended") or not is_raspberry_pi(self.source)):
+            # The recommended version is the one of the newest Raspberry Pi OS
+            same = self.values["KERNEL_VERSION"] in ("", "recommended") and self.values["OS_VERSION"] == "newest" and is_raspberry_pi(self.source)
+            if others and (self.patches or not same):
                 emit({"type": "note", "text": f"Raspberry Pi's kernel stays for {', '.join(others)}, but with the overlays of your own kernel, because there is one folder for all of them. "
                                               "If a screen or sound card doesn't work there, build your own kernel for it too."})
             return list(ready.values())
@@ -994,15 +1001,14 @@ class Kernels:
         get_tools(job, self.values["APT_PROXY"])
         get_source(self.source, self.name, self.commit, self.patches, job)
         absent = [target for target in self.targets if not options_file(*target.options).exists()]
-        if not self.values["KERNEL_MODELS"] and len(absent) < len(self.targets):
-            for target in absent:
-                self.finish(target, "", [f"{self.name} doesn't have this kernel, so Raspberry Pi's own stays."])
-                folders.pop(target, None)
-        trees = [Tree(target, folder, self.name, job) for target, folder in folders.items()]
+        left_to_raspberry_pi = absent if not self.values["KERNEL_MODELS"] and len(absent) < len(self.targets) else []
+        trees = [Tree(target, folder, self.name, job) for target, folder in folders.items() if target not in left_to_raspberry_pi]
         notes = [tree.choose(self.options) for tree in trees]  # All of them first, so a mistake shows early
         for tree, left_out in zip(trees, notes, strict=True):
             emit({"type": "step", "key": f"kernel-{tree.target.key}"})
             self.package(tree, left_out)
+        for target in left_to_raspberry_pi:  # Last, because it removes an older package. A build that fails shouldn't cost you that
+            self.finish(target, "", [f"{self.name} doesn't have this kernel, so Raspberry Pi's own stays."])
 
     def package(self, tree: Tree, notes: list[str]) -> None:
         target, folder = tree.target, tree.folder.parent
@@ -1030,22 +1036,28 @@ def processors() -> int:
     return max(1, min(len(os.sched_getaffinity(0)), memory + 1))
 
 
-# Every kernel puts its overlays in the same folder, and new firmware does that again for all kernels. Then the
-# ones of your own kernels go back. If you have several, the one that was built last counts.
-ON_TRIGGER = """\
+# Every kernel puts its overlays in the same folder, also a kernel for other models, and new firmware does that again
+# for all kernels. So they are put back afterwards: those of your own kernels, and then those for the models that this
+# Pi belongs to, because it uses them. That can also be Raspberry Pi's kernel. While an image is made, uname says
+# something about another computer. Raspberry Pi's script only takes the newest kernel for the same models.
+PUT_BACK = """\
+	running="$(uname -r)"
+	for image in /boot/vmlinuz-*-studio-rpi-* $(ischroot || echo "/boot/vmlinuz-*-rpi-${running##*-rpi-}"); do
+		[ ! -e "$image" ] || DEB_MAINT_PARAMS=configure run-parts --regex=raspi-firmware --arg="${image#/boot/vmlinuz-}" --arg="$image" /etc/kernel/postinst.d || true
+	done
+"""
+ON_TRIGGER = f"""\
 #!/bin/sh
 if [ "$1" = triggered ]; then
-	dpkg-query --show --showformat '${Version} ${Package}\\n' 'linux-image-*-studio-rpi-*' | sort -V | while read -r _ name; do
-		image="/boot/vmlinuz-${name#linux-image-}"
-		[ ! -e "$image" ] || DEB_MAINT_PARAMS=configure run-parts --regex=raspi-firmware --arg="${name#linux-image-}" --arg="$image" /etc/kernel/postinst.d
-	done
+{PUT_BACK}\
 	exit 0
 fi
 """
 TRIGGERS = "interest-noawait /boot\ninterest-noawait /usr/lib/raspi-firmware\n"
 
-# Added to what the package does after it's installed
+# Added to what the package does after it's installed. dpkg doesn't trigger a new package for its own files
 AFTER_INSTALL = """\
+[ "$1" != configure ] || dpkg-trigger --no-await /boot
 newest="$(find /boot -maxdepth 1 -name "vmlinuz-*-rpi-{key}" | sort -V | tail -n 1)"
 if [ "$1" = configure ] && [ "$newest" != "/boot/vmlinuz-{version}" ]; then
 	echo "Your Pi keeps using the kernel ${{newest#/boot/vmlinuz-}}, because its version is higher. To use this one:"
@@ -1058,9 +1070,10 @@ exit 0
 # And after it's removed. Raspberry Pi's scripts leave a kernel without drivers in the boot folder when
 # there is still another one, so that one gets its place back.
 AFTER_REMOVE = """\
-newest="$(find /boot -maxdepth 1 -name "vmlinuz-*-rpi-{key}" | sort -V | tail -n 1)"
-if [ "$1" = remove ] && [ -n "$newest" ] && [ -d /etc/kernel/postinst.d ]; then
-	DEB_MAINT_PARAMS=configure run-parts --arg="${{newest#/boot/vmlinuz-}}" --arg="$newest" /etc/kernel/postinst.d
+if [ "$1" = remove ] && [ -d /etc/kernel/postinst.d ]; then
+	newest="$(find /boot -maxdepth 1 -name "vmlinuz-*-rpi-{key}" | sort -V | tail -n 1)"
+	[ -z "$newest" ] || DEB_MAINT_PARAMS=configure run-parts --arg="${{newest#/boot/vmlinuz-}}" --arg="$newest" /etc/kernel/postinst.d
+{put_back}\
 fi
 exit 0
 """
@@ -1096,7 +1109,7 @@ def finish_package(source: Path, folder: Path, target: Target, every: list[Targe
     control.write_text("\n".join(lines) + "\n")
     for name, more in (("postinst", AFTER_INSTALL), ("postrm", AFTER_REMOVE)):
         script = work / "DEBIAN" / name
-        script.write_text(re.sub(r"(?m)^exit 0\s*\Z", "", script.read_text()) + more.format(key=target.key, version=version))
+        script.write_text(re.sub(r"(?m)^exit 0\s*\Z", "", script.read_text()) + more.format(key=target.key, version=version, put_back=PUT_BACK))
     script = work / "DEBIAN/postinst"
     script.write_text(ON_TRIGGER + script.read_text().removeprefix("#!/bin/sh\n"))
     (work / "DEBIAN/triggers").write_text(TRIGGERS)

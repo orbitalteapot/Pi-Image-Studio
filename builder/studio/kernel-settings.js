@@ -9,6 +9,9 @@ const split = (text) => text.split(/[ ,]+/).filter(Boolean);
 
 const PAUSE = 5000;
 
+/** Another version of Raspberry Pi OS can have kernels for other models. */
+export const modelsOf = (values) => ({ arch: values.ARCH, version: values.OS_VERSION, pigen: values.PIGEN_VERSION });
+
 /** Asks Studio again when the question changes. use(answer) also gets {error} when there is no answer. Without
  *  internet it asks once more later: when you are back on this page, or change a setting. */
 function live(path, use) {
@@ -135,7 +138,7 @@ export function kernelModelsField(setting, change) {
     if (models.length && split(value).some((name) => !models.some(({ key }) => key === name))) change(setting.name, split(value).filter((name) => models.some(({ key }) => key === name)).join(" "));
     draw();
   });
-  return { node, show: (now, values) => { value = now; draw(); if (values.KERNEL === "custom") ask({ arch: values.ARCH }); } };
+  return { node, show: (now, values) => { value = now; draw(); if (values.KERNEL === "custom") ask(modelsOf(values)); } };
 }
 
 // ---- The rest of the section ----

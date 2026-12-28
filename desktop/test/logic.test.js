@@ -36,9 +36,13 @@ test("a new folder gets the template, and later nothing in it changes", async (t
   const packages = path.join(folder, "customize/packages.txt");
   assert.equal(await readFile(packages, "utf8"), await readFile(path.join(ROOT, "customize/packages.txt"), "utf8"));
   await writeFile(packages, "cowsay\n");
+  await writeFile(path.join(folder, "config.env"), "APPS=\"git\"\n");
+  await writeFile(path.join(folder, "config.example.env"), "# From an older app\n");
   await rm(path.join(folder, "customize/setup.sh"));
   await prepareFolder(folder, ROOT);
   assert.equal(await readFile(packages, "utf8"), "cowsay\n");
+  assert.equal(await readFile(path.join(folder, "config.env"), "utf8"), "APPS=\"git\"\n");
+  assert.equal(await readFile(path.join(folder, "config.example.env"), "utf8"), await readFile(path.join(ROOT, "config.example.env"), "utf8"), "it explains the settings of this app");
   await assert.rejects(readFile(path.join(folder, "customize/setup.sh")), "a file that someone removed stays away");
   await rm(path.join(folder, "customize/apps"), { recursive: true });
   await prepareFolder(folder, ROOT);

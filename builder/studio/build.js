@@ -1,5 +1,6 @@
 // The build page: progress, the log, and what to do when the image is ready.
 
+import { modelsOf } from "./kernel-settings.js";
 import { $, api, GONE, h, icon, inApp, markCurrent, toast } from "./tools.js";
 
 const PINS = 40;
@@ -244,7 +245,7 @@ const flavourOf = (file) => /-rpi-([a-z0-9-]+)_/.exec(file)?.[1] ?? "";
 /** A label for every file, which gets the names of the models when Studio has told them. */
 function modelNames(files) {
   const labels = files.map((file) => h("strong", {}, flavourOf(file) || "Package"));
-  api(`api/kernel/models?arch=${built.ARCH}`).then(({ models }) => files.forEach((file, i) => {
+  api(`api/kernel/models?${new URLSearchParams(modelsOf(built))}`).then(({ models }) => files.forEach((file, i) => {
     labels[i].textContent = models.find(({ key }) => key === flavourOf(file))?.label ?? labels[i].textContent;
   }), () => {});
   return labels;
