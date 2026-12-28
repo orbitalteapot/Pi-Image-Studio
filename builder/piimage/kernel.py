@@ -272,9 +272,9 @@ def options_file(arch: str, name: str) -> Path:
     return place("linux", "arch", arch, "configs", f"{name}_defconfig")
 
 
-def targets(arch: str) -> list[Target]:
-    newest = build.WORK / "pi-gen" / arch
-    pigen = newest if (newest / ".complete").exists() else build.tested_pigen(arch)[0]
+def targets(arch: str, version: str = "newest") -> list[Target]:
+    folders = (build.WORK / "pi-gen" / f"{version}-{arch}", build.WORK / "pi-gen" / arch)
+    pigen = next((folder for folder in folders if (folder / ".complete").exists()), None) or build.tested_pigen(arch)[0]
     try:
         text = (pigen / "stage0/02-firmware/01-packages").read_text()
     except OSError:
@@ -288,7 +288,7 @@ def models(arch: str) -> list[dict[str, str]]:
 
 
 def chosen_targets(values: Values) -> list[Target]:
-    every = targets(values["ARCH"])
+    every = targets(values["ARCH"], values["OS_VERSION"])
     wanted = split_list(values["KERNEL_MODELS"])
     if unknown := [key for key in wanted if key not in {target.key for target in every}]:
         raise KernelError(f"There is no kernel called {' or '.join(unknown)} for this image. Choose from: {', '.join(target.key for target in every)}.")
@@ -633,7 +633,7 @@ QUICK = (
     Quick("realtime", "Real time", "Reacts within a fraction of a millisecond, for motors, machines and live audio. Everything else gets a little slower.", {"PREEMPT_RT": "y"}),
     Quick("timer", "Faster timer", "Looks 1000 times per second if a program has to wait or go on. Smoother for games and audio, but it uses a little more power.", {"HZ_1000": "y"}),
     Quick("pages", "Memory pages of 4 KB", "For programs that don't work with the larger pages of the Pi 5, such as Wine and some databases. Everything else gets a little slower.",
-          {"ARM64_4K_PAGES": "y"}),
+          {"ARM64_4K_PAGES": "y"}, ("2712",)),
     Quick("disks", "Disks of old computers", "Reads the disks of Amiga, BeOS, BSD, Minix, OS/2 and QNX.",
           dict.fromkeys(("AFFS_FS", "BEFS_FS", "HPFS_FS", "MINIX_FS", "QNX4FS_FS", "QNX6FS_FS", "UFS_FS", "ROMFS_FS"), "m")),
     Quick("network", "More for routers", "Encryption between network cards (MACsec), GENEVE tunnels, several network ports as one (team), and quicker packets for programs (XDP).",

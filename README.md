@@ -22,7 +22,7 @@ Download Pi Image Studio for your computer from the [releases page](https://gith
 | Ubuntu, Debian and similar | `Pi-Image-Studio-Linux-amd64.deb` |
 | Other Linux | `Pi-Image-Studio-Linux-x86_64.AppImage` |
 
-The app needs Docker, and helps you to get it. Docker Desktop is free for personal use. The first start takes a few minutes.
+The app needs Docker, and helps you to get it. Docker Desktop is free for personal use. The first start takes a few minutes. The app also tells you when there is a new version of it. For that it asks GitHub once a day, and sends nothing about you. You can turn that off in the Help menu.
 
 Your settings and images are in the folder "Pi Image Studio" in your Documents. On a Mac, or if your Documents are in OneDrive, it is in your home folder. **File > Open your project folder** takes you there.
 
@@ -37,11 +37,13 @@ The app isn't signed, because the certificates for that cost money every year. S
 
 </details>
 
+**In a hurry?** The [releases page](https://github.com/orbitalteapot/Pi-Image-Studio/releases) also has ready-made images. Write one to a card, and fill in your own password and Wi-Fi in one file on it.
+
 Would you rather not install an app? Everything also works in your browser:
 
 ## Make an image
 
-**1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. You need about 12 GB of free disk space, 35 GB for an image with a desktop, or 60 GB for "Desktop + apps".
+**1. Install Docker** and start it: [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows and macOS, or [Docker Engine](https://docs.docker.com/engine/install/) on Linux. You need about 12 GB of free disk space, 35 GB for an image with a desktop, or 60 GB for "Desktop + apps". Your own kernel needs about 15 GB more.
 
 **2. Download this project**: [get the ZIP file](https://github.com/orbitalteapot/Pi-Image-Studio/archive/refs/heads/main.zip) and unpack it, or use `git clone https://github.com/orbitalteapot/Pi-Image-Studio.git`. Then open a terminal in the folder that has `compose.yaml` in it, and type:
 
@@ -84,6 +86,27 @@ Fifteen to choose from, in your own colours and with your own text or logo. You 
 33 apps that are set up for you, such as Home Assistant, Pi-hole, Nextcloud, Immich, Jellyfin, Kodi, Tailscale, a shared folder and VS Code. Apps that run in Docker are downloaded the first time the Pi has internet.
 
 ![Choosing apps in Pi Image Studio, with the size of each one](docs/apps.png)
+
+### Your own kernel
+
+The kernel is the core of the system. Raspberry Pi's own is right for almost everyone. Build your own if you need something it doesn't have, such as real time for motors and live audio, another file system, a newer version of Linux, or a patch for your screen.
+
+![All options of the kernel in Pi Image Studio, with a search and an explanation of each one](docs/kernel.png)
+
+Go to **Kernel** in Studio and choose **Build your own**:
+
+- **Version**: the list comes from Raspberry Pi, so new versions show up by themselves.
+- **Popular changes**: switches for what many people want.
+- **All kernel options**: like `make menuconfig`, but in your browser. About 7,000 options, with a search and explanations. Studio lists everything you change, and you can undo it one by one.
+- **Build only the kernel**: for a Pi that already runs. Studio shows how to install it.
+
+The first build of a kernel takes an hour or more for each kind of Pi. After that, a small change takes minutes. Only what you changed is saved, so your choices also work with the next version. If a version can't do something you chose, Studio tells you.
+
+Your own kernel isn't part of the Pi's normal updates. For security fixes, build it again now and then. More about that, about patches and about going back is in [customize/kernel](customize/kernel/README.md).
+
+### A newer or older Raspberry Pi OS
+
+You always get the newest version, also when Raspberry Pi moves to a new one. The build then looks first if your apps exist for it, and tells you what is missing. If you need an older version, choose it in **Your Pi**, under **More options**. This project is tested most with the newest one. On "bookworm", the version before "trixie", the desktop keeps Raspberry Pi's own look, and a few extra programs are left out.
 
 ### And the rest
 
@@ -129,7 +152,7 @@ Old backups aren't deleted, so remove them yourself now and then.
 
 ## Do you have more than one Pi?
 
-Keep a setup for each one, such as "living-room" and "workshop". Click the name at the top of Studio to switch, or to start a new setup as a copy of the one you have. Each setup has its own settings, passwords, logo, animation and desktop background. Everything else in the `customize` folder is shared by all of them.
+Keep a setup for each one, such as "living-room" and "workshop". Click the name at the top of Studio to switch, or to start a new setup as a copy of the one you have. Each setup has its own settings, passwords, logo, animation, desktop background and kernel options. Everything else in the `customize` folder is shared by all of them.
 
 ## Make an image for other people
 
@@ -157,6 +180,7 @@ Everything in the `customize` folder goes into the image:
 | `customize/first-boot.sh` | Runs once on the Pi, the first time it has internet |
 | `customize/splash/` | Your own `logo.png`, or `animation.gif` for the animation "Your own" (`SPLASH="custom"`) |
 | `customize/wallpaper.jpg` | Your own desktop background, if you choose "Your own" there too (`WALLPAPER="custom"`) |
+| `customize/kernel/` | Options and patches for [your own kernel](#your-own-kernel) |
 
 ## Prefer the terminal?
 
@@ -166,6 +190,7 @@ Everything in the `customize` folder goes into the image:
 | `docker compose run --rm pi setup` | Answer the questions again |
 | `docker compose run --rm pi check` | Check your settings without building |
 | `docker compose run --rm pi preview` | Save the boot animation as `output/boot-preview.webp` |
+| `docker compose run --rm pi kernel` | Build only your own kernel, for a Pi that already runs |
 | `docker compose run --rm pi setups` | List your setups, if you have more than one Pi |
 | `docker compose run --rm pi use workshop` | Switch to another setup, or start a new one |
 
@@ -205,7 +230,7 @@ The project used to be configured in `docker-compose.yml` or `debian/env.list`. 
 
 What else is different:
 
-- Images are Raspberry Pi OS 13 "Trixie" instead of 10 "Buster", which no longer gets updates.
+- Images are the newest Raspberry Pi OS instead of 10 "Buster", which no longer gets updates.
 - 64-bit is the default. Choose 32-bit for a Pi 1, 2, Zero or Zero W.
 - You get one image, the type you chose, instead of one for each type.
 
@@ -222,13 +247,16 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 | [builder/piimage/apps.py](builder/piimage/apps.py), [builder/apps](builder/apps) | The apps and the starting points |
 | [builder/piimage/themes.py](builder/piimage/themes.py) | The boot animations |
 | [builder/piimage/first_start.py](builder/piimage/first_start.py) | Sets up an image for other people, on the Pi itself |
+| [builder/piimage/kernel.py](builder/piimage/kernel.py), [builder/kernel](builder/kernel) | Your own kernel. The menu uses the kernel's own code to read its options, so it works with new versions too |
 | [builder/studio](builder/studio) | The web page |
 | [desktop](desktop) | The app around it, made with Electron |
 | [tests/start](tests/start) | Starts a finished image in an emulator, and every Docker app |
 
 Every build uses the newest pi-gen from Raspberry Pi's repository. If a new version ever breaks something, choose **Advanced → Raspberry Pi's build tool → Tested**. That is the version in the [Dockerfile](Dockerfile), and a [weekly check on GitHub](.github/workflows/update-pi-gen.yml) suggests an update when images built with a newer one work: they are started in an emulator, twice.
 
-To make the ready-made images or the installers of the app, start **Ready-made images** or **Desktop app** in the Actions tab. Both can make a draft release, which you check and publish yourself.
+Every week, GitHub also looks if Raspberry Pi has a newer system than the [ready-made images](https://github.com/orbitalteapot/Pi-Image-Studio/releases), and then makes a draft with new ones. And it opens the menu of the newest kernels, to see if that still works. If a weekly check fails, there is one issue about it. GitHub pauses these checks when nothing has happened in the repository for 60 days. You can switch them on again in the Actions tab.
+
+You can also start **Ready-made images**, **Desktop app** and **Kernel** yourself in the Actions tab. The first two can make a draft release, which you check and publish yourself. The last one builds an image with its own kernel and starts it in an emulator.
 
 To run the tests: `docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests`
 

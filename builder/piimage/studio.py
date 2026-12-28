@@ -893,7 +893,7 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         if not LOCAL_HOST.fullmatch(host):
             raise Refused(403, "Open Studio at http://localhost:8080")
-        if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none") and self.path.startswith("/api/"):
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none") and urlsplit(self.path).path.startswith("/api/"):
             raise Refused(403, "This request came from another website.")
         if self.command != "GET":
             if self.headers.get("Origin", f"http://{host}").lower() != f"http://{host}".lower():
