@@ -25,6 +25,12 @@ if [ -d "${ROOTFS_DIR}/opt/compose" ]; then
 			systemctl enable "compose@$(basename "${FOLDER}").service"
 		EOF
 	done
+	if [ "${APP_UPDATES}" = 1 ]; then
+		install -m 644 files/pi-update.{service,timer} "${ROOTFS_DIR}/etc/systemd/system/"
+		on_chroot <<- 'EOF'
+			systemctl enable pi-update.timer
+		EOF
+	fi
 fi
 
 # Addresses for the welcome dashboard

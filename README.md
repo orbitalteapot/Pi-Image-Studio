@@ -9,7 +9,7 @@ Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard ne
 - **Always up to date**: every image is built with Raspberry Pi's newest official build tool and up-to-date packages.
 - **Works on Windows, macOS and Linux**: as an app, or in your browser. The only thing you need is Docker.
 
-[The app](#the-app-no-terminal-needed) · [Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Move to a new image](#move-to-a-new-image) · [Share an image](#make-an-image-for-other-people) · [Help](#if-something-goes-wrong)
+[The app](#the-app-no-terminal-needed) · [Make an image](#make-an-image) · [What you can choose](#what-you-can-choose) · [Move to a new image](#move-to-a-new-image) · [Updates](#keep-your-pi-up-to-date) · [Share an image](#make-an-image-for-other-people) · [Help](#if-something-goes-wrong)
 
 ## The app: no terminal needed
 
@@ -152,6 +152,20 @@ Old backups aren't deleted, so remove them yourself now and then.
 
 </details>
 
+## Keep your Pi up to date
+
+Security updates for the system install themselves every day, unless you turn that off. Apps in Docker don't get those. To update everything, type this on the Pi now and then:
+
+```sh
+pi-update
+```
+
+It updates the system, asks if it should go on with your apps, and says what happened. If one app can't be updated, it still does the others. An app that you stopped stays as it is.
+
+A big new version of an app can change its data, and then there is no way back. So connect a USB drive and type `pi-backup` first. Nextcloud, Immich and a few others stay on the version number that is in `/opt/compose/<app>/compose.yaml`. To go to the next one, read what its makers say about it, change the number yourself, and type `pi-update apps`.
+
+Turn on **Update apps in Docker every week** in Studio, and the Pi updates the apps itself in the night to Monday. `journalctl -u pi-update` shows what happened.
+
 ## Do you have more than one Pi?
 
 Keep a setup for each one, such as "living-room" and "workshop". Click the name at the top of Studio to switch, or to start a new setup as a copy of the one you have. Each setup has its own settings, passwords, logo, animation, desktop background and kernel options. Everything else in the `customize` folder is shared by all of them.
@@ -218,7 +232,7 @@ Your settings are in `config.env`, which you can also edit yourself. Other setup
 - **The animation never ends.** Press Esc to see the messages behind it. To always see them, choose **Text** as the boot screen.
 - **The kiosk doesn't show your page.** Log in with SSH and run `journalctl -t pi-kiosk`. You can change the address in `/etc/default/pi-kiosk`. If the page has its own certificate, such as Cockpit or a NAS, set `KIOSK_FLAGS=--ignore-certificate-errors` there. Then run `sudo systemctl restart pi-kiosk`.
 - **`pi-restore` doesn't find your old card.** Wait a few seconds after you connect it, and try another USB port. If the old Pi still starts with that card, shut it down properly first.
-- **The Wi-Fi of a shared image doesn't work.** Fill it in once more in `pi-setup.txt` on the card, and start the Pi again.
+- **The Wi-Fi doesn't work, or you have a new router.** You don't need a new image. Turn the Pi off and put its card in your computer. Open the drive called **bootfs**, and in it the file **pi-wifi.txt**. If Windows asks to format a drive, choose **Cancel**. Fill in the Wi-Fi, save the file, and start the Pi with the card again. The Pi takes your password out of the file afterwards. If something in it isn't right, `pi-wifi-problem.txt` on the card says what. On an image for other people the file is called `pi-setup.txt`. A Pi that makes its own hotspot doesn't have the file.
 - **The firewall blocks something you added yourself.** Open its port in `customize/first-boot.sh`, for example `ufw allow 8080/tcp`. Docker apps don't need this: Docker opens their ports itself.
 
 </details>
@@ -251,6 +265,7 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 | [builder/piimage/first_start.py](builder/piimage/first_start.py) | Sets up an image for other people, on the Pi itself |
 | [builder/piimage/images.py](builder/piimage/images.py) | The names of finished images, and the page with all of them |
 | [builder/piimage/report.py](builder/piimage/report.py) | "Report this", and what is left out of it |
+| [builder/piimage/own_wifi.py](builder/piimage/own_wifi.py) | Corrects the Wi-Fi of your own image with `pi-wifi.txt`, on the Pi itself |
 | [builder/piimage/kernel.py](builder/piimage/kernel.py), [builder/kernel](builder/kernel) | Your own kernel. The menu uses the kernel's own code to read its options, so it works with new versions too |
 | [builder/studio](builder/studio) | The web page |
 | [desktop](desktop) | The app around it, made with Electron |

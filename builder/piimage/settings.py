@@ -280,7 +280,8 @@ GROUPS: tuple[Group, ...] = (
                 check=matches(r"https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+", "must be an address that starts with https://")),
     )),
     Group("system", "Security and reliability", "Good habits for a Pi that is always on", (
-        switch("AUTO_UPDATES", "Install security updates automatically", default="1"),
+        switch("AUTO_UPDATES", "Install security updates automatically", "Every day, for the system itself. To update apps in Docker, type pi-update on the Pi", default="1"),
+        switch("APP_UPDATES", "Update apps in Docker every week", "In the night to Monday. A new version of an app can change its data, so also make backups with pi-backup"),
         switch("FIREWALL", "Firewall", "Blocks incoming connections, except SSH and the apps you chose"),
         switch("FAIL2BAN", "Block repeated wrong passwords", "Uses Fail2ban", needs=("ENABLE_SSH", ("1",))),
         switch("REDUCE_WRITES", "Make the SD card last longer", "Extra memory comes from compression only, never from the card"),

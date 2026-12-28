@@ -1,0 +1,149 @@
+#!/bin/bash
+# Updates the system and the Docker apps in /opt/compose, and says what happened.
+#   pi-update          both, and asks before it touches the apps
+#   pi-update system   only the system
+#   pi-update apps     only the apps
+
+case "$#$1" in
+	0 | 1system | 1apps) ;;
+	*)
+		echo "Type pi-update to update everything, or: pi-update system, pi-update apps" >&2
+		exit 2
+		;;
+esac
+if ((EUID)); then
+	echo "pi-update needs your password to change the system."
+	exec sudo "$(realpath "$0")" "$@"
+fi
+# As a service of its own, because losing the connection halfway would stop it otherwise. That also happens
+# when it updates the network or Tailscale
+if [[ -t 0 && -t 1 && -z $PI_UPDATE_SERVICE ]]; then
+	export SYSTEMD_TINT_BACKGROUND=0 SYSTEMD_ADJUST_TERMINAL_TITLE=0 # It makes everything red
+	exec systemd-run --quiet --collect --wait --pty --description=pi-update --setenv=PI_UPDATE_SERVICE=1 "$(realpath "$0")" "$@"
+fi
+trap '' HUP
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+folder=/opt/compose
+# pi-backup stops the apps for a while, so never at the same time
+exec 9> /run/pi-backup.lock
+if ! flock -n 9; then
+	echo "pi-backup, pi-restore or pi-update is running already. Try again when it's done." >&2
+	exit 1
+fi
+
+failed=()
+
+title() { printf '\n%s\n' "$*"; }
+
+# What the Pi starts with. If this changes, it needs a restart
+start_files() { find /boot/firmware -maxdepth 1 -type f \( -name 'kernel*' -o -name 'initramfs*' -o -name '*.elf' \) -printf '%f %T@\n' 2> /dev/null | sort; }
+
+update_system() {
+	local before
+	title "Updating the system. This can take a while, so don't turn the Pi off."
+	before=$(start_files)
+	dpkg --force-confdef --force-confold --configure -a # If the power went during an earlier update
+	# Without the first option it isn't a problem when the lists can't be downloaded. The second one waits for the automatic updates
+	if apt-get -o APT::Update::Error-Mode=any update && apt-get -y -o DPkg::Lock::Timeout=600 full-upgrade; then
+		apt-get clean
+		echo "The system is up to date."
+	else
+		failed+=("the system")
+		echo "The system couldn't be updated. The lines above say why."
+	fi
+	[[ $(start_files) == "$before" ]] || touch /run/reboot-required # Not everything that needs a restart does this itself
+	if [[ $(uname -r) == *-studio-rpi-* ]]; then
+		echo "Your own kernel ($(uname -r)) doesn't get updates this way. Build it again in Pi Image Studio now and then."
+	fi
+}
+
+# Which containers of an app run, or try to
+running() { docker ps --quiet --no-trunc --filter "label=com.docker.compose.project.working_dir=$folder/$1" | sort; }
+
+update_app() {
+	local app=$1 before quiet=()
+	title "$app"
+	before=$(running "$app")
+	if [[ -z $before ]]; then
+		echo "It isn't running, so it stays as it is."
+		return
+	fi
+	cd "$folder/$app" || return
+	[[ -t 1 ]] || quiet=(--quiet) # Otherwise the log gets hundreds of lines
+	# Once more, because the internet can be gone for a moment when Pi-hole or a VPN was just updated.
+	# And the older docker-compose stops when it wants to show its progress and the connection is lost
+	if ! docker compose pull "${quiet[@]}" && ! { sleep 20 && docker compose pull --quiet; }; then
+		failed+=("$app")
+		echo "Couldn't download the new version, so the old one stays."
+		return
+	fi
+	if ! systemctl restart "compose@$app.service"; then # Only starts what has a new version
+		failed+=("$app")
+		echo "It doesn't start. To see why: sudo journalctl -u compose@$app"
+	elif [[ $(running "$app") == "$before" ]]; then
+		echo "It was up to date already."
+	else
+		updated+=("$app")
+		docker image prune --force > /dev/null # Before the next download, because cards can be small
+		echo "It has a new version, and the old one is removed."
+	fi
+}
+
+update_apps() {
+	local app path updated=()
+	title "Updating your Docker apps."
+	if ! docker info > /dev/null 2>&1; then
+		failed+=("your apps")
+		echo "Docker isn't running, so the apps stay as they are. To see why: systemctl status docker"
+		return
+	fi
+	for path in "$folder"/*/compose.yaml; do
+		app=$(basename "$(dirname "$path")")
+		update_app "$app"
+	done
+	((${#updated[@]})) || return
+
+	title "Checking if the updated apps keep running."
+	sleep 30
+	for app in "${updated[@]}"; do
+		# Once is normal, for example when it has to wait for its database
+		if running "$app" | xargs -r docker inspect --format '{{.State.Restarting}} {{.RestartCount}}' | grep -qE '^true| ([2-9]|[0-9]{2,})$'; then
+			failed+=("$app")
+			echo "$app stops all the time. To see why: cd $folder/$app && docker compose logs --tail 50"
+		else
+			echo "$app runs."
+		fi
+	done
+}
+
+has_apps() { compgen -G "$folder/*/compose.yaml" > /dev/null; }
+
+[[ $1 == apps ]] || update_system
+if [[ $1 != system ]] && has_apps; then
+	answer=y
+	if [[ -z $1 && -t 0 ]]; then
+		title "Next are your Docker apps: $(cd "$folder" && printf '%s\n' */compose.yaml | sed 's|/.*||' | paste -sd ' ')"
+		echo "Each one downloads its newest version, and is away for a moment if there is one. A big new version can"
+		echo "change the data of an app, and then there is no way back. To save everything first, type n and run pi-backup."
+		read -rp "Update the apps now? [Y/n] " answer
+	fi
+	if [[ ${answer,,} == n* ]]; then
+		echo "The apps stay as they are. To update them later: pi-update apps"
+	else
+		update_apps
+	fi
+elif [[ $1 == apps ]]; then
+	echo "There are no Docker apps in $folder."
+fi
+
+echo
+if [[ -e /run/reboot-required ]]; then
+	echo "Restart the Pi to use the updates: sudo reboot"
+fi
+if ((${#failed[@]})); then
+	printf -v names '%s, ' "${failed[@]}"
+	echo "Something didn't work: ${names%, }. The lines above say more."
+	exit 1
+fi
+echo "Done."

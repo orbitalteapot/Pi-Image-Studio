@@ -20,7 +20,7 @@ You don't need a new image to update a kernel. `docker compose run --rm pi kerne
 
 ## Good to know
 
-- Your own kernel gets no updates with `apt`. Build it again now and then, because new versions repair security problems.
+- Your own kernel gets no updates with `apt` or `pi-update`. Build it again now and then, because new versions repair security problems.
 - To go back to the kernel of Raspberry Pi, for example on a Pi 4: `sudo apt install linux-image-rpi-v8`. On a Pi 5 it's `linux-image-rpi-2712`. Then restart.
 - Programs that build their own driver on the Pi (their names often end with `-dkms`) don't work with your own kernel.
 - If you share the image or the kernel with other people, also tell them which version you used, and give them the files in this folder. The license of Linux (GPL) asks for that.

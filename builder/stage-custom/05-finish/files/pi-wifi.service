@@ -1,0 +1,16 @@
+# Uses the Wi-Fi that somebody filled in in pi-wifi.txt on the SD card. If nobody did, the Pi starts
+# as always. To turn this off: sudo systemctl disable pi-wifi
+[Unit]
+Description=Correct the Wi-Fi with pi-wifi.txt
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/pi-image
+# Only if the form isn't empty any more, because starting Python takes a second or two
+ExecCondition=/bin/sh -c '[ -e /boot/firmware/pi-wifi-problem.txt ] || ! cmp -s /boot/firmware/pi-wifi.txt pi-wifi.txt'
+ExecStart=/usr/bin/python3 -B -m piimage.own_wifi
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

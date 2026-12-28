@@ -18,6 +18,7 @@ import subprocess
 import textwrap
 import time
 import traceback
+from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 from typing import TextIO
@@ -108,9 +109,9 @@ def unquote(value: str) -> str:
     return value[1:-1] if len(value) > 1 and value[0] + value[-1] in ('""', "''", "“”", "‘’", "„“", "””") else value
 
 
-def parse(text: str) -> tuple[Answers, list[str]]:
+def parse(text: str, fields: Iterable[str] = FIELDS) -> tuple[Answers, list[str]]:
     """What was filled in, and what can't be understood. Never repeats a line, because it can have a password in it."""
-    names = {letters(name): name for name in FIELDS}
+    names = {letters(name): name for name in fields}
     answers, problems = {}, []
     for number, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
         line = line.strip().strip("\0")
@@ -119,7 +120,7 @@ def parse(text: str) -> tuple[Answers, list[str]]:
         key, separator, value = re.fullmatch(r"([^=:]*)([=:]?)(.*)", line, re.DOTALL).groups()
         name = names.get(letters(key))
         if not separator or not name:
-            problems.append(f'Line {number} isn\'t clear. Start it with a name that is in the file already, such as "password =". An explanation starts with #.')
+            problems.append(f'Line {number} isn\'t clear. Start it with a name that is in the file already, such as "{next(iter(fields))} =". An explanation starts with #.')
         elif value := unquote(value.strip()):
             answers[name] = value
     return answers, problems
@@ -283,15 +284,18 @@ def set_up(answers: Answers, settings: dict[str, str]) -> None:
         set_password(answers["password"], settings)
 
 
-def renew_form(settings: dict[str, str], done: bool) -> None:
+def replace_form(path: Path, content: bytes) -> None:
     """Takes the passwords off the card."""
-    path = ROOT / FORM
     if path.exists():
         with open(path, "r+b") as file:
             file.write(b" " * path.stat().st_size)
             file.flush()
             os.fsync(file.fileno())
-    write(path, form(settings, done))
+    write(path, content)
+
+
+def renew_form(settings: dict[str, str], done: bool) -> None:
+    replace_form(ROOT / FORM, form(settings, done))
 
 
 def has_card() -> bool:
@@ -346,17 +350,17 @@ def message(problems: list[str]) -> list[str]:
             *STEPS.format(fix="Correct it").splitlines()]
 
 
-def write_problem(problems: list[str], first: bool) -> None:
+def write_problem(problems: list[str], first: bool, form: str = FORM, problem: str = PROBLEM) -> None:
     """The same for someone without a screen. An empty list means that everything is fine."""
-    path = ROOT / PROBLEM
+    path, name = ROOT / problem, Path(form).name
     if not has_card():
         return
     if not problems:
         path.unlink(missing_ok=True)
         return
     now = "Until then, nothing on the Pi starts." if first else "Until then, the Pi works as before."
-    lines = ["The Pi couldn't use pi-setup.txt yet:", "", *(f"* {problem}" for problem in problems), "",
-             f"Correct it in pi-setup.txt, save that file, and start the Pi with this card. {now}", ""]
+    lines = [f"The Pi couldn't use {name} yet:", "", *(f"* {problem}" for problem in problems), "",
+             f"Correct it in {name}, save that file, and start the Pi with this card. {now}", ""]
     text = "\r\n".join(lines).encode("utf-8-sig")
     if not path.exists() or path.read_bytes() != text:
         write(path, text)

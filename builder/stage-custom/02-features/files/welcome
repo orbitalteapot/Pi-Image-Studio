@@ -78,6 +78,10 @@ if [[ -r $folder/links ]]; then
 		printf '  %s%-16s%s%s\n' "$label" "$name" "$reset" "${link//\{host\}/$HOSTNAME.local}"
 	done < "$folder/links"
 fi
+if [[ -x /usr/local/bin/pi-update ]]; then
+	what="the system" && [[ ! -d /opt/compose ]] || what+=" and your apps"
+	printf '\n  %sTo update %s, type pi-update%s\n' "$dim" "$what" "$reset"
+fi
 
 notes=()
 if [[ -d /etc/systemd/system/multi-user.target.wants ]] && compgen -G '/etc/systemd/system/multi-user.target.wants/compose@*' > /dev/null; then

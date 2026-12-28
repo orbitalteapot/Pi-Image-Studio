@@ -1253,7 +1253,7 @@ def main() -> int:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise Problem("pi-backup or pi-restore is running already.") from None
+                raise Problem("pi-backup, pi-restore or pi-update is running already.") from None
             backup(argument) if COMMAND == "pi-backup" else restore(argument)
     except Problem as problem:
         with contextlib.suppress(OSError):

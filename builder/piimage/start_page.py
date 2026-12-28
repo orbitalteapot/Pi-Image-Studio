@@ -7,7 +7,7 @@ from pathlib import Path
 from string import Template
 
 from .apps import APPS
-from .prepare import make_splash
+from .prepare import has_wifi_file, make_splash
 from .settings import Values, split_list
 from .splash import SplashError
 from .themes import THEMES
@@ -79,6 +79,7 @@ def login_help(values: Values, host: str) -> str:
         parts.append(f"<p>Or open {link('https://connect.raspberrypi.com')} in any browser. "
                      "Your Connect key works once, and only for six hours after you made it, so don't wait too long with the first start.</p>")
     if values["ENABLE_SSH"] == "1" or values["CONNECT_KEY"] or "kodi" not in split_list(values["APPS"]) or desktop:  # You can log in
+        parts.append(f"<p>To update the Pi and its apps now and then, type {code('pi-update')}.</p>")
         parts.append(f"<p>Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type {code('pi-restore')} there to copy your files and apps. To make a backup on a USB drive, type {code('pi-backup')}.</p>")
     return "".join(parts)
 
@@ -121,6 +122,11 @@ def trouble(values: Values, host: str) -> str:
     if values["SHARE_IMAGE"] == "1":
         answers["The Wi-Fi doesn't work"] = (
             f"Turn the Pi off and put its card in your computer. Fill in the Wi-Fi in {code('pi-setup.txt')} once more, save the file, and start the Pi with the card again.")
+    elif has_wifi_file(values):
+        answers["The Wi-Fi doesn't work, or you have a new router" if values["WPA_ESSID"] else "You want to use Wi-Fi"] = (
+            f"You don't need a new image. Turn the Pi off and put its card in your computer. Open the drive called <b>bootfs</b>, and in it the file {code('pi-wifi.txt')}. "
+            "If Windows asks to format a drive, choose <b>Cancel</b>. Fill in the Wi-Fi, save the file, and start the Pi with the card again. "
+            f"If it still doesn't work, look if there is a file {code('pi-wifi-problem.txt')} on the card. It says what is wrong.")
     if values["ENABLE_SSH"] == "1":
         answers["SSH says that the host identification has changed"] = (
             f"That is normal when you used the same name for an earlier image. Type {code('ssh-keygen -R ' + host)} once, and log in again.")

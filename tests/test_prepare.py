@@ -106,7 +106,7 @@ class Everything(ProjectTest):
         return (self.out / name).read_text()
 
     def test_small(self):
-        files = self.make(SPLASH="default", WELCOME="0")
+        files = self.make(SPLASH="default", WELCOME="0", DISABLE_WIFI="1")
         self.assertEqual(set(files), {"settings", "password.hash", "packages-lean", "packages-full"})
         self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.read("packages-lean"), "unattended-upgrades\n")
