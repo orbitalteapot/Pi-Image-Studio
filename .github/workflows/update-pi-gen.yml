@@ -133,5 +133,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/tell
         with:
-          title: The newest pi-gen doesn't work yet
-          text: Raspberry Pi has a new version of pi-gen, and the check with it failed. Every build uses that version, unless someone chooses "Tested". The next try is in a week.
+          title: ${{ needs.build.result == 'failure' && 'The newest pi-gen doesn''t work yet' || 'The weekly check of pi-gen didn''t finish' }}
+          text: >-
+            ${{ needs.build.result == 'failure'
+            && 'Raspberry Pi has a new version of pi-gen, and the check with it failed. Every build uses that version, unless someone chooses "Tested".'
+            || 'It stopped while it looked for a new version, or when it wanted to make a pull request. No image failed.' }}
+            The next try is in a week.
