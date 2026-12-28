@@ -32,6 +32,7 @@ from . import build, images, report, settings, setups
 from .apps import APPS, PRESETS
 from .build import BuildError, Stopped
 from .prepare import PICTURES as WALLPAPER_TYPES
+from .prepare import has_wifi_file
 from .settings import SETTINGS, Values
 from .splash import ANIMATION_TYPES, BEST_MOMENT, LOGO_TYPES, Splash, SplashError, find_file, to_rgba, wallpaper
 from .themes import THEMES
@@ -333,7 +334,7 @@ class Build:
             self.log.clear()
             self.state, self.stopping, self.uses_kernel = "running", False, values["KERNEL"] == "custom"
             self.values, self.only, self.pigen = values, only, ""
-            self.add({"type": "started", "values": public(values), "only": only})
+            self.add({"type": "started", "values": public(values), "only": only, "wifi_file": has_wifi_file(values)})
             self.reader = threading.Thread(target=self.read, args=(self.process,), daemon=True)
             self.reader.start()
 
@@ -423,8 +424,9 @@ class KernelMenu:
 
     def right_setup(self) -> None:
         """The options belong to a setup, and the terminal can switch to another one."""
-        if self.menu and self.setup != setups.in_use(self.project):
-            self.close()
+        with self.lock:  # Not while the setup gets another name
+            if self.menu and self.setup != setups.in_use(self.project):
+                self.close()
 
     def options_text(self) -> str:
         try:
@@ -464,8 +466,8 @@ class KernelMenu:
             info = menu.info()
             with self.lock:
                 if not stop.is_set():
-                    if (now := self.options_text()) != options:  # Someone used a switch meanwhile
-                        replace_options(menu, now)
+                    if self.options_text() != options:  # Someone used a switch meanwhile
+                        menu.replace(engine().read_options(self.project))
                     self.menu, self.info, self.state = menu, info, "open"
                     return
         except Stopped:
@@ -508,20 +510,42 @@ class KernelMenu:
         try:
             return action(menu)
         except BuildError as error:
+            if self.has_ended(menu, error):
+                raise Refused(409, "The kernel's options aren't open any more.", closed=True) from error
             raise Refused(422, str(error)) from error
 
+    def has_ended(self, menu, error: BuildError) -> bool:
+        """The program behind a menu can stop by itself, for example when Docker has no memory left. It then has to be opened again."""
+        if str(error) != engine().CLOSED:
+            return False
+        with self.lock:
+            if self.menu is menu:
+                self.close()
+        return True
+
     def change(self, number: object, action: Callable) -> dict:
-        """before is what POST /api/kernel/load needs to undo this."""
+        """before is what POST /api/kernel/undo needs."""
         before = self.options_text()
         return {**self.ask(number, action), "before": before}
+
+    def in_menu(self) -> dict[str, bool]:
+        """The switches that the open menu has, and if they are on."""
+        self.right_setup()
+        menu = self.menu
+        try:
+            return {switch["key"]: switch["on"] for switch in menu.quick()} if menu else {}
+        except BuildError as error:
+            if not self.has_ended(menu, error):
+                raise
+            return {}
 
     def quick(self) -> list[dict]:
         """The switches for what many people want. A menu knows which ones do something in its kernel. Without one,
         and for the models that it isn't about, the file with your options says if they are on."""
         options = engine().read_options(self.project)
         with self.lock:
+            known = self.in_menu()
             menu, model = self.menu, self.info["model"] if self.info else ""
-        known = {switch["key"]: switch["on"] for switch in menu.quick()} if menu else {}
         found = []
         for switch in engine().QUICK:
             # Not every kernel has all of them, so the ones that are there count
@@ -535,17 +559,19 @@ class KernelMenu:
         with self.lock:
             if not (switch := next((switch for switch in engine().QUICK if switch.key == key), None)):
                 raise Refused(400, "There is no such switch.")
-            if self.menu and key in (known["key"] for known in self.menu.quick()):
+            if key in self.in_menu():
                 self.ask(self.number, lambda menu: menu.set_quick(key, on))
                 return
             if self.menu:  # It's about another model, and an open menu would undo this
                 self.close()
-            options = {name: value for name, value in engine().read_options(self.project).items() if name not in switch.options}
+            # Only a menu knows which options exclude each other. Here those are the ones with another number, such as HZ_300 and HZ_1000
+            gone = {without_numbers(name) for name in switch.options} if on else set()
+            options = {name: value for name, value in engine().read_options(self.project).items() if name not in switch.options and without_numbers(name) not in gone}
             engine().write_options(self.project, {**options, **switch.options} if on else options)
 
 
-def replace_options(menu, text: str) -> dict:
-    return menu.load(text) if text.strip() else menu.reset()
+def without_numbers(name: str) -> str:
+    return re.sub(r"\d+", "", name)
 
 
 # ---- The web server ----
@@ -730,11 +756,12 @@ class Studio:
         return self.list_setups()
 
     def rename_setup(self, body: dict) -> dict:
-        with self.changing_setups():
+        with self.changing_setups(), self.kernel.lock:
             current = setups.in_use(self.project)
             setups.rename(self.project, given_name(body, "name"), given_name(body, "to"))
-            if self.build.setup == current:
-                self.build.setup = setups.in_use(self.project)
+            for user in (self.build, self.kernel):
+                if user.setup == current:
+                    user.setup = setups.in_use(self.project)
         return self.list_setups()
 
     def delete_setup(self, body: dict) -> dict:
@@ -793,12 +820,13 @@ class Studio:
         return {"text": self.kernel.ask(query.get("menu"), lambda menu: menu.export())}
 
     def kernel_quick(self, _query: dict) -> dict:
-        return {"quick": self.kernel.quick()}
+        with explained():
+            return {"quick": self.kernel.quick()}
 
     def set_quick(self, body: dict) -> dict:
         with explained():
             self.kernel.set_quick(text_in(body, "key", needed=True), body.get("on") is True)
-        return {"quick": self.kernel.quick(), "chosen": len(engine().read_options(self.project))}
+        return {**self.kernel_quick({}), "chosen": len(engine().read_options(self.project))}
 
     def set_option(self, body: dict) -> dict:
         name, value = text_in(body, "name", needed=True), text_in(body, "value", needed=True)
@@ -810,7 +838,11 @@ class Studio:
 
     def load_options(self, body: dict) -> dict:
         text = text_in(body, "text", needed=True)
-        return self.kernel.change(body.get("menu"), lambda menu: replace_options(menu, text))
+        return self.kernel.change(body.get("menu"), lambda menu: menu.load(text))
+
+    def undo_options(self, body: dict) -> dict:
+        options = engine().parse_options(text_in(body, "text", needed=True))
+        return self.kernel.ask(body.get("menu"), lambda menu: menu.replace(options))
 
     # These answer with a picture: (content type, bytes), or None when nobody waits for it any more
 
@@ -909,7 +941,9 @@ class Handler(BaseHTTPRequestHandler):
     CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build, "/api/images/delete": Studio.delete_image,
               "/api/setups/open": Studio.open_setup, "/api/setups/rename": Studio.rename_setup, "/api/setups/delete": Studio.delete_setup,
               "/api/kernel/open": Studio.open_kernel, "/api/kernel/close": Studio.close_kernel, "/api/kernel/set": Studio.set_option,
-              "/api/kernel/reset": Studio.reset_options, "/api/kernel/quick": Studio.set_quick, "/api/kernel/load": Studio.load_options}
+              "/api/kernel/reset": Studio.reset_options, "/api/kernel/quick": Studio.set_quick, "/api/kernel/load": Studio.load_options,
+              "/api/kernel/undo": Studio.undo_options}
+    LONG = ("/api/kernel/load", "/api/kernel/undo")
 
     def do_GET(self) -> None:
         self.answer(self.get)
@@ -980,7 +1014,7 @@ class Handler(BaseHTTPRequestHandler):
         kind = path.removeprefix("/api/upload/")
         if path in self.CHANGE:
             try:
-                body = json.loads(self.body(MAX_OPTIONS if path == "/api/kernel/load" else MAX_JSON) or b"{}")
+                body = json.loads(self.body(MAX_OPTIONS if path in self.LONG else MAX_JSON) or b"{}")
             except ValueError:
                 raise Refused(400, "This isn't JSON.") from None
             if not isinstance(body, dict):

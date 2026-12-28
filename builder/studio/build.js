@@ -8,6 +8,7 @@ let state = "idle", steps = [], current = null, notes = [], built = {}, result =
 let opened = 0, lost = false; // When this page got its first answer, and if Studio has gone
 let started = 0, ended = 0, clock = 0; // Seconds on Studio's clock, which can differ from the browser's
 let onlyKernel = false; // No image, for a Pi that already runs
+let hasWifiFile = false; // The image has pi-wifi.txt
 let source, apps = [], tryAgain, onState = () => {};
 let log, bar, percent, left, list, title, noteList, stopButton, tellMe;
 
@@ -53,7 +54,7 @@ function receive(events) {
       if (event.state === "idle" && state === "running") { state = "failed"; result = { message: "Studio was closed during the build.", log: [] }; }
     } else if (event.type === "started") {
       state = "running";
-      [steps, current, notes, result, built, started, onlyKernel] = [[], null, [], null, event.values, event.at, event.only === "kernel"];
+      [steps, current, notes, result, built, started, onlyKernel, hasWifiFile] = [[], null, [], null, event.values, event.at, event.only === "kernel", event.wifi_file];
       lines.length = 0;
       buildPage();
     } else if (event.type === "plan") {
@@ -281,7 +282,7 @@ function donePage() {
   const minutes = result.minutes ?? Math.round((ended - started) / 60);
   const keys = built.APPS.split(/[ ,]+/), container = apps.some((app) => app.container && keys.includes(app.key));
   const chosen = apps.filter((app) => keys.includes(app.key) || (app.key === "docker" && container));
-  const desktop = built.IMAGE_TYPE !== "lite" && !built.KIOSK_URL, share = built.SHARE_IMAGE === "1";
+  const desktop = built.IMAGE_TYPE !== "lite" && !built.KIOSK_URL, share = built.SHARE_IMAGE === "1", canLogIn = built.ENABLE_SSH === "1" || !kodiStarts(built);
   let network = "Connect a network cable and turn it on.";
   if (built.WPA_ESSID) network = `Turn it on. It connects to your Wi-Fi “${built.WPA_ESSID}” by itself.`;
   if (built.HOTSPOT_NAME) network = `Turn it on, and connect your computer to its Wi-Fi network “${built.HOTSPOT_NAME}”.`;
@@ -311,7 +312,9 @@ function donePage() {
         : kodiStarts(built) ? h("li", {}, "You can't log in on this Pi, because SSH is off. If you want to, turn SSH on and build again.")
         : h("li", {}, built.KIOSK_URL ? "To log in, connect a keyboard, press Ctrl+Alt+F2 and use " : "Connect a screen and a keyboard, and log in as ",
           h("strong", {}, user), " with the password you chose. SSH is off."),
-      (built.ENABLE_SSH === "1" || !kodiStarts(built)) && h("li", {}, "Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type ", copyable("pi-restore"), " there to copy your files and apps.")),
+      hasWifiFile && h("li", {}, built.WPA_ESSID ? "Is the Wi-Fi wrong, or do you have a new router?" : "Do you want to use Wi-Fi?", " Fill in the file ", h("strong", {}, "pi-wifi.txt"), " on the card."),
+      canLogIn && h("li", {}, "Do you have an older Pi? Put its SD card in a USB card reader, connect that to the new Pi, and type ", copyable("pi-restore"), " there to copy your files and apps."),
+      canLogIn && h("li", {}, "Type ", copyable("pi-update"), " on the Pi now and then, to update the system and your apps.")),
     (built.ENABLE_SSH === "1" || chosen.some((app) => app.link)) && h("p", { class: "lead" }, `If ${host} doesn't work, `, h("span", { class: "name" }, "START-HERE.html"), " explains how to find your Pi's address."),
     chosen.length ? h("h2", {}, "Your apps") : null,
     about && h("p", { class: "lead" }, about),

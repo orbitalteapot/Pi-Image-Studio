@@ -28,6 +28,7 @@ const page = $("kernel");
 let app; // What app.js can do: values(), use(), problems(error)
 let state = { state: "closed", steps: [], patches: [], chosen: 0 };
 let shownAs = "", target = null, before = null; // What is on the page, an option to go to, and the page where you came from
+let kernel = ""; // The key of the model that this page is about
 let timer, asking = new AbortController(), queue = Promise.resolve();
 const listeners = [], places = new Map(), helped = new Map();
 let list, title, trail, lead, search, status, changes, bar, categories;
@@ -46,7 +47,12 @@ function learn(answer) {
   for (const action of listeners) action();
   clearTimeout(timer);
   if (state.state === "opening") timer = setTimeout(look, 700);
-  if (was.number !== state.number) helped.clear();
+  if (state.info) kernel = state.info.model;
+  if (was.number !== state.number) { // Other options, and their menus have other numbers
+    helped.clear();
+    places.clear();
+    before = null;
+  }
   if (isShown()) render();
   else if (was.state === "opening" && isOpen()) toast("The options of your kernel are ready.", "Show", () => { location.hash = "#kernel"; });
   else if (was.state === "opening" && state.state === "failed") toast(`${FAILED}.`, "Show", () => { location.hash = "#kernel"; });
@@ -63,12 +69,13 @@ export async function look() {
 }
 
 async function openMenu(model = "") {
+  kernel = model;
   try {
     learn(await api("api/kernel/open", { values: app.values(), model }));
   } catch (error) {
-    if (error.problems) app.problems(error);
-    else if (error.elsewhere) app.elsewhere(error);
-    else waiting(error.building ? "Your kernel is being built" : FAILED, error.message, error.building && h("a", { class: "button primary", href: "#build" }, "Show the build"));
+    if (error.problems) return app.problems(error);
+    waiting(error.building ? "Your kernel is being built" : FAILED, error.message, error.building ? h("a", { class: "button primary", href: "#build" }, "Show the build") : again("Try again"));
+    if (error.elsewhere) app.elsewhere(error);
   }
 }
 
@@ -82,26 +89,28 @@ async function ask(what, query = {}, options) {
   }
 }
 
-/** Someone else closed this menu or opened another one. Not opened again by itself, or two tabs would fight over it. */
-function trouble(error) {
+/** Someone else closed this menu or opened another one. Not opened again by itself, or two tabs would fight over it.
+ *  lost: what you did just now didn't arrive. */
+function trouble(error, lost = false) {
   if (error.name === "AbortError") return;
-  if (error.elsewhere) app.elsewhere(error);
-  else if (error.closed) {
+  const saved = lost ? " Your last change isn't saved. Everything before it is." : " What you changed is saved.";
+  if (error.closed || error.elsewhere) { // Another setup has other options
     state = { ...state, state: "closed" };
-    waiting("These options aren't open any more", `${error.message} What you changed is saved.`, again());
+    waiting("These options aren't open any more", error.message + saved, again());
+    if (error.elsewhere) app.elsewhere(error);
   } else if (isOpen()) {
     list.hidden = true;
     status.textContent = "";
-    lead.replaceChildren(error.message, " ", h("button", { type: "button", class: "back", onclick: startAgain }, "Open the options again"));
+    lead.replaceChildren(error.message, lost ? saved : "", " ", h("button", { type: "button", class: "back", onclick: startAgain }, "Open the options again"));
     lead.hidden = false;
   } else toast(error.message);
 }
 
-const again = (label = "Open them again") => h("button", { type: "button", class: "primary", onclick: () => openMenu() }, label);
+const again = (label = "Open them again") => h("button", { type: "button", class: "primary", onclick: () => openMenu(kernel) }, label);
 
 async function startAgain() {
   await api("api/kernel/close", {}).catch(() => {});
-  openMenu();
+  openMenu(kernel);
 }
 
 // ---- Before it is open ----
@@ -120,8 +129,8 @@ function showOpening() {
     shownAs = "opening";
     page.querySelector(".lead").after(h("ol", { class: "steps", id: "kernel-steps" }), h("p", { class: "last-line", id: "kernel-line" }));
     page.querySelector(".buttons").append(h("button", { type: "button", class: "quiet", onclick: async () => {
-      await api("api/kernel/close", {}).then(learn).catch((error) => toast(error.message));
       location.hash = "#settings";
+      await api("api/kernel/close", {}).then(learn).catch((error) => toast(error.message));
     } }, "Stop"));
     title.focus({ preventScroll: true });
   }
@@ -147,8 +156,19 @@ const actions = {
 };
 
 /** One after the other, also when you are quick. */
+function inTurn(action) {
+  queue = queue.then(() => {
+    noUndo();
+    return action();
+  });
+  return queue;
+}
+
+/** Undo brings back everything from before a change, so not when there is a newer one. */
+export const noUndo = () => $("toast").classList.remove("shown");
+
 function change(what, body, item) {
-  queue = queue.then(async () => {
+  return inTurn(async () => {
     try {
       const { changed = [], before: undo } = await api(`api/kernel/${what}`, { menu: state.number, ...body });
       await refresh();
@@ -158,27 +178,26 @@ function change(what, body, item) {
         toast(`${what === "reset" ? "Back to normal. Also changed" : "Also changed, because they belong together"}: ${names}.`, "Undo", () => restore(undo));
       }
     } catch (error) {
-      if (error.status !== 422 || !item || !showWrong(list, item, error.message, actions)) trouble(error);
-      else showChanges(); // Also finds out if the menu itself has stopped
+      if (error.status !== 422 || !item || !showWrong(list, item, error.message, actions)) trouble(error, true);
     }
   });
-  return queue;
 }
 
-async function restore(text) {
-  try {
-    await api("api/kernel/load", { menu: state.number, text });
-    await refresh();
-  } catch (error) { trouble(error); }
-}
+const restore = (text) => change("undo", { text });
 
-async function resetAll() {
+/** For a change of many options. describe(answer) says what happened. */
+const changeMany = (what, body, describe) => inTurn(async () => {
   try {
-    const { before: undo } = await api("api/kernel/reset", { menu: state.number });
+    const answer = await api(`api/kernel/${what}`, { menu: state.number, ...body });
     await refresh();
-    toast("All options are back to normal.", "Undo", () => restore(undo));
-  } catch (error) { trouble(error); }
-}
+    toast(describe(answer), "Undo", () => restore(answer.before));
+  } catch (error) {
+    if (error.status === 422) toast(error.message);
+    else trouble(error, true);
+  }
+});
+
+const resetAll = () => changeMany("reset", {}, () => "All options are back to normal.");
 
 /** After a change. Also asks for the list of changes and how many there are. */
 async function refresh() {
@@ -227,7 +246,7 @@ function buildShell() {
       event.preventDefault();
     } });
   const file = h("input", { type: "file", hidden: true, onchange: () => { if (file.files[0]) load(file.files[0]); file.value = ""; } });
-  const model = info.models.length > 1 && h("select", { "aria-label": "Show the options for", onchange: () => openMenu(model.value) }, ...info.models.map(({ key, label }) => h("option", { value: key, selected: key === info.model }, label)));
+  const model = info.models.length > 1 && h("select", { "aria-label": "Show the options for", onchange: () => { noUndo(); openMenu(model.value); } }, ...info.models.map(({ key, label }) => h("option", { value: key, selected: key === info.model }, label)));
   const fileButton = h("button", { type: "button", class: "secondary", popovertarget: "kernel-menu" }, "File");
   const more = h("div", { class: "menu", id: "kernel-menu", popover: "", onbeforetoggle: () => {
     const { bottom, right } = fileButton.getBoundingClientRect();
@@ -257,16 +276,34 @@ function introduction() {
   ];
 }
 
+/** Another kernel has other numbers for its menus, but the same titles. Finds the last menu of a path that is there. */
+async function findMenu(titles, options) {
+  let id = 0;
+  for (const name of titles) {
+    const next = (await ask("page", { id }, options)).items.find((item) => item.page && item.label === name);
+    if (!next) break;
+    ({ id } = next);
+  }
+  return id;
+}
+
 /** What the address asks for: a page, a search or what you changed. */
 async function showView({ arrived = false } = {}) {
   asking.abort();
   asking = new AbortController();
-  const { signal } = asking, { search: text, changed, id } = view(), hash = location.hash;
+  const { signal } = asking, { search: text, changed, id } = view(), was = history.state;
   if (document.activeElement !== search) search.value = text;
   page.classList.toggle("only-changes", changed);
   try {
-    const answer = text ? await ask("search", { text }, { signal }) : await ask("page", { id }, { signal });
+    if (id && was?.titles && was.number !== state.number) {
+      const now = await findMenu(was.titles, { signal });
+      if (signal.aborted) return;
+      history.replaceState(null, "", now ? `#kernel/${now}` : "#kernel");
+      return showView({ arrived });
+    }
+    const hash = location.hash, answer = text ? await ask("search", { text }, { signal }) : await ask("page", { id }, { signal });
     if (signal.aborted) return;
+    if (id && !text) history.replaceState({ number: state.number, titles: [...answer.path.filter((menu) => menu.id && menu.id !== id).map((menu) => menu.title), answer.title] }, "", hash);
     const heading = text ? "Search" : id ? answer.title : "Kernel options";
     title.textContent = heading;
     title.hidden = Boolean(text);
@@ -379,12 +416,9 @@ async function load(file) {
   if (file.size > 2 * 1024 * 1024) return toast("This file is too large to be a kernel's .config.");
   const text = await file.text();
   if (!/^(# )?CONFIG_\w+/m.test(text)) return toast("This isn't a kernel's .config: it has no lines that start with CONFIG_.");
-  try {
-    const { chosen, unknown = [], left_out = [], before: undo } = await api("api/kernel/load", { menu: state.number, text });
-    await refresh();
-    const about = (names, words) => (names.length ? ` ${names.length} ${words}${names.length < 4 ? `: ${names.join(", ")}` : ""}.` : "");
-    toast(`Loaded. ${chosen || "No"} ${chosen === 1 ? "option differs" : "options differ"} from normal.${about(unknown, "in the file don't exist in this kernel")}${about(left_out, "can't be used here")}`, "Undo", () => restore(undo));
-  } catch (error) { trouble(error); }
+  const about = (names, words) => (names.length ? ` ${names.length} ${words}${names.length < 4 ? `: ${names.join(", ")}` : ""}.` : "");
+  changeMany("load", { text }, ({ chosen, unknown = [], left_out = [] }) =>
+    `Loaded. ${chosen || "No"} ${chosen === 1 ? "option differs" : "options differ"} from normal.${about(unknown, "in the file don't exist in this kernel")}${about(left_out, "can't be used here")}`);
 }
 
 // ---- The page ----
@@ -398,6 +432,7 @@ function render() {
     showChanges();
   } else if (state.state === "opening") showOpening();
   else if (state.state === "failed") waiting(FAILED, state.message, again("Try again"));
+  else if (shownAs === "opening") waiting("The options were closed", "That happens when Studio starts again, and when you start a build or open another setup in another tab.", again());
   else if (!shownAs) waiting("Opening the options", "One moment please.");
 }
 

@@ -428,7 +428,15 @@ class Menu(KernelTest):
         self.put("kernel/kernel.config", "CONFIG_GONE=y\nCONFIG_HZ_1000=y\nCONFIG_LOCALVERSION=\"-x\"\n")
         menu = self.open()
         self.assertEqual(menu.chosen()["missing"], ["GONE"])
-        self.assertEqual(menu.set("NET", "n")["options"], {"GONE": "y", "HZ_1000": "y", "NET": "n"})
+        mine = {"GONE": "y", "HZ_1000": "y", "NET": "n"}
+        self.assertEqual(menu.set("NET", "n")["options"], mine)
+        menu.reset()
+        # NET=y is normal here, but not for every version
+        for options in (mine, mine | {"NET": "y", "DEFAULT_HOSTNAME": Text("12")}):
+            self.assertEqual(menu.replace(options | {"LOCALVERSION": Text("-x")})["options"], options)
+            self.assertEqual(self.saved(), options)
+        self.assertEqual({quick["key"]: quick["on"] for quick in menu.quick()}["timer"], True)
+        self.assertEqual(menu.replace({}), {"changed": ["DEFAULT_HOSTNAME", "HZ_250", "HZ_1000"], "options": {}})
 
 
 class Tree(KernelTest):

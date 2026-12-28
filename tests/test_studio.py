@@ -301,6 +301,7 @@ class BuildTest(StudioTest):
         self.start()
         events = self.events(("done",))
         self.assertEqual([event["type"] for event in events], ["hello", "started", "plan", "step", "log", "log", "log", "done"])
+        self.assertTrue(events[1]["wifi_file"])
         self.assertEqual(events[1]["values"]["TARGET_HOSTNAME"], "workshop")
         self.assertNotIn("FIRST_USER_PASS", events[1]["values"])
         self.assertEqual([event["line"] for event in events[4:7]], ["not JSON", f"Fetched a file for {self.project}", "Password: not in the environment"])
@@ -366,7 +367,7 @@ class FakeMenu:
 
     def __init__(self, engine: "FakeKernel", project, model: str) -> None:
         self.engine, self.project, self.model, self.closed = engine, project, model, False
-        self.options = engine.read_options(project)
+        self.options, self.ended = engine.read_options(project), False
 
     def info(self) -> dict:
         return {"version": "6.18.70", "model": self.model, "models": self.engine.models("arm64"), "visible": 4}
@@ -394,7 +395,10 @@ class FakeMenu:
         self.engine.write_options(self.project, options)
         return {"changed": changed, "options": options}
 
+    replace = keep
+
     def set(self, name: str, value: str) -> dict:
+        self.quick()  # Fails when it has ended
         if value == "wrong":
             raise builder.BuildError("That isn't possible.")
         return self.keep({**self.options, name: value})
@@ -403,9 +407,13 @@ class FakeMenu:
         return self.keep({other: value for other, value in self.options.items() if name and other != name})
 
     def load(self, text: str) -> dict:
-        return {"chosen": 1, "unknown": [], **self.keep(self.engine.parse(text))}
+        """Like the real one, this leaves out what the kernel doesn't have."""
+        options = {name: value for name, value in self.engine.parse_options(text).items() if name not in ("LATER", "ARM64_4K_PAGES")}
+        return {"chosen": 1, "unknown": [], **self.keep(options)}
 
     def quick(self) -> list[dict]:
+        if self.ended:
+            raise builder.BuildError(self.engine.CLOSED)
         return [{"key": "timer", "label": "Faster timer", "help": "", "on": self.options.get("HZ_1000") == "y"}]
 
     def set_quick(self, key: str, on: bool) -> dict:
@@ -421,6 +429,8 @@ class FakeKernel:
     QUICK = (SimpleNamespace(key="timer", label="Faster timer", help="", options={"HZ_1000": "y"}, models=None),
              SimpleNamespace(key="pages", label="Small pages", help="", options={"ARM64_4K_PAGES": "y"}, models=("2712",)),
              SimpleNamespace(key="never", label="Not in this kernel", help="", options={"NOWHERE": "y"}, models=None))
+
+    CLOSED = "The kernel options were closed."
 
     def __init__(self) -> None:
         self.go, self.menus, self.problem = threading.Event(), [], None
@@ -445,12 +455,12 @@ class FakeKernel:
     def models(self, _arch: str) -> list[dict]:
         return [{"key": "v8", "label": "Pi 4"}, {"key": "2712", "label": "Pi 5"}]
 
-    def parse(self, text: str) -> dict[str, str]:
+    def parse_options(self, text: str) -> dict[str, str]:
         return dict(line.removeprefix("CONFIG_").split("=", 1) for line in text.splitlines() if line.startswith("CONFIG_"))
 
     def read_options(self, project) -> dict[str, str]:
         file = project / "customize/kernel/kernel.config"
-        return self.parse(file.read_text()) if file.exists() else {}
+        return self.parse_options(file.read_text()) if file.exists() else {}
 
     def write_options(self, project, options: dict[str, str]) -> None:
         file = project / "customize/kernel/kernel.config"
@@ -520,20 +530,23 @@ class KernelTest(StudioTest):
         self.json("POST", "/api/kernel/set", {"menu": number, "name": "X"}, status=400)
 
     def test_every_change_can_be_undone(self):
+        mine = {"A": "y", "LATER": "y", "ARM64_4K_PAGES": "y"}  # Also for a newer version and for another model
+        self.engine.write_options(self.project, mine)
         number = self.open()
-        self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"})
-        for path, body in (("reset", {}), ("load", {"text": "CONFIG_B=m\n"}), ("reset", {"name": "A"})):
+        for path, body in (("reset", {}), ("load", {"text": "CONFIG_B=m\n"}), ("reset", {"name": "A"}), ("set", {"name": "B", "value": "m"})):
             before = self.json("POST", f"/api/kernel/{path}", {"menu": number, **body})["before"]
-            self.assertNotIn("A", self.engine.read_options(self.project))
-            self.json("POST", "/api/kernel/load", {"menu": number, "text": before})
-            self.assertEqual(self.engine.read_options(self.project), {"A": "y"})
-        self.json("POST", "/api/kernel/load", {"menu": number, "text": ""})
+            self.assertNotEqual(self.engine.read_options(self.project), mine)
+            self.json("POST", "/api/kernel/undo", {"menu": number, "text": before})
+            self.assertEqual(self.engine.read_options(self.project), mine)
+        self.json("POST", "/api/kernel/undo", {"menu": number, "text": ""})
         self.assertEqual(self.engine.read_options(self.project), {})
 
     def test_a_complete_config_fits(self):
         text = "# CONFIG_LONG is not set\n" * 20000
-        self.json("POST", "/api/kernel/load", {"menu": self.open(), "text": text})
-        self.assertEqual(self.ask("POST", "/api/kernel/load", b"x" * (studio.MAX_OPTIONS + 1))[0], 413)
+        number = self.open()
+        for path in ("load", "undo"):
+            self.json("POST", f"/api/kernel/{path}", {"menu": number, "text": text})
+            self.assertEqual(self.ask("POST", f"/api/kernel/{path}", Content_Length=str(studio.MAX_OPTIONS + 1))[0], 413)
 
     def test_two_tabs(self):
         number = self.open()
@@ -561,7 +574,7 @@ class KernelTest(StudioTest):
         return {switch["key"]: switch["on"] for switch in self.json("GET", "/api/kernel/quick")["quick"]}
 
     def test_switches_without_a_menu(self):
-        self.engine.write_options(self.project, {"A": "y"})
+        self.engine.write_options(self.project, {"A": "y", "HZ_300": "y"})  # Only one of the timers can be on
         self.assertEqual(self.switches(), {"timer": False, "pages": False, "never": False})
         self.assertEqual(self.json("POST", "/api/kernel/quick", {"key": "timer", "on": True})["chosen"], 2)
         self.assertEqual(self.engine.read_options(self.project), {"A": "y", "HZ_1000": "y"})
@@ -585,12 +598,29 @@ class KernelTest(StudioTest):
         def slow(*args):
             self.engine.go.set()  # The menu has read the options, and then someone uses a switch
             menu = real(*args)
-            self.engine.write_options(self.project, {"HZ_1000": "y"})
+            self.json("POST", "/api/kernel/quick", {"key": "pages", "on": True})
             return menu
 
         self.engine.Menu.open = slow
+        self.engine.write_options(self.project, {"A": "y", "LATER": "y"})
         self.open()
-        self.assertEqual(self.engine.menus[0].options, {"HZ_1000": "y"})
+        for options in (self.engine.menus[0].options, self.engine.read_options(self.project)):
+            self.assertEqual(options, {"A": "y", "LATER": "y", "ARM64_4K_PAGES": "y"})  # Also what is for another version or model
+        self.assertTrue(self.switches()["pages"])
+
+    def test_a_menu_that_ended_by_itself(self):
+        self.open()
+        self.json("POST", "/api/kernel/quick", {"key": "timer", "on": True})
+        self.engine.menus[0].ended = True
+        self.assertEqual(self.switches(), {"timer": True, "pages": False, "never": False})  # From the file
+        self.assertEqual(self.json("GET", "/api/kernel/state")["state"], "closed")
+        number = self.open()
+        self.engine.menus[1].ended = True
+        self.assertTrue(self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"}, status=409)["closed"])
+        self.open()
+        self.engine.menus[2].ended = True
+        self.json("POST", "/api/kernel/quick", {"key": "timer", "on": False})
+        self.assertEqual(self.engine.read_options(self.project), {})
 
     def test_options_stay_with_their_setup(self):
         self.json("POST", "/api/save", {"values": values(**self.CUSTOM)})
@@ -603,6 +633,13 @@ class KernelTest(StudioTest):
             setups.switch(self.project, "My Pi")
         self.assertEqual(self.json("GET", "/api/kernel/state")["state"], "closed")
         self.assertEqual(self.ask("POST", "/api/kernel/open", {"values": self.CUSTOM}, X_Pi_Setup=quote("workshop"))[0], 412)
+
+    def test_a_new_name_for_the_setup_changes_nothing(self):
+        self.json("POST", "/api/save", {"values": values(**self.CUSTOM)})
+        number = self.open()
+        self.json("POST", "/api/setups/rename", {"name": "My Pi", "to": "Garage"})
+        self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"})
+        self.assertEqual((self.open(), self.engine.menus[0].closed), (number, False))
 
     def test_a_build_gets_the_source(self):
         self.json("POST", "/api/save", {"values": values(**self.CUSTOM)})
@@ -630,7 +667,7 @@ class KernelTest(StudioTest):
             self.assertNotIn("terminal", self.ask("GET", "/api/kernel/models", User_Agent="Chrome/140 Electron/38 Safari/537")[1].decode())
 
     def test_other_websites_cant_reach_it(self):
-        for path in ("open", "close", "set", "reset", "load", "quick"):
+        for path in ("open", "close", "set", "reset", "load", "undo", "quick"):
             self.assertEqual(self.ask("POST", f"/api/kernel/{path}", {}, X_Pi_Image=None)[0], 403)
         self.assertEqual(self.ask("GET", "/api/kernel/state", Sec_Fetch_Site="cross-site")[0], 403)
 

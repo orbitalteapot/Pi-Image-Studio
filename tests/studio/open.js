@@ -10,8 +10,8 @@ import { chromium } from "playwright-core";
 const ROOT = path.join(import.meta.dirname, "../..");
 const FIRST = 8201, MOST = 20;
 const SERVE = ["tests/studio/serve.py", ...Array.from({ length: MOST }, (_, i) => String(FIRST + i))];
-// These are refused when something isn't filled in or isn't possible. The page explains it, but the browser logs it too
-const REFUSED = /\/api\/(save|kernel\/(set|page\?.*))$/;
+// These are refused when something isn't filled in, isn't possible, or belongs to what was open just before. The page explains it, but the browser logs it too
+const REFUSED = /\/api\/(check|save|kernel\/(set|page\?.*))$/;
 
 let server, browser, port = FIRST;
 
@@ -45,7 +45,7 @@ export async function open(t, { width = 1280, height = 900, dark = false } = {})
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => errors.push(error.stack));
   page.on("console", (message) => {
-    if (message.type() === "error" && !(message.text().includes("status of 422") && REFUSED.test(message.location().url))) errors.push(`${message.text()} ${message.location().url}`);
+    if (message.type() === "error" && !(/status of 4(09|12|22)/.test(message.text()) && REFUSED.test(message.location().url))) errors.push(`${message.text()} ${message.location().url}`);
   });
   await page.goto(address);
   await page.locator("#settings").waitFor();
@@ -67,6 +67,8 @@ export async function open(t, { width = 1280, height = 900, dark = false } = {})
     button: (name) => page.getByRole("button", { name, exact: true }),
     heading: (name) => page.getByRole("heading", { level: 1, name }).waitFor(),
     says: (text) => page.locator("#toast.shown", { hasText: text }).waitFor(),
+    /** Does something behind the back of this page, like another tab. */
+    elsewhere: (path, body) => page.evaluate(async ([to, what]) => { await fetch(to, { method: "POST", headers: { "X-Pi-Image": "1" }, body: JSON.stringify(what) }); }, [path, body]),
     row: (name) => page.locator(`#row-${name}`),
     choose: (setting, name) => page.locator(`#row-${setting}`).getByRole("radio", { name }).check(),
     logIn: async () => {
