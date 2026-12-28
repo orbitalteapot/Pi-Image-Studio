@@ -28,8 +28,9 @@ FEATURES = (
     (lambda v: v["SPLASH"] in THEMES, "plymouth plymouth-label"),
     (lambda v: v["KIOSK_URL"], "cage chromium wlr-randr curl fonts-liberation fonts-noto-color-emoji fonts-droid-fallback fonts-noto-core polkitd"),
     (lambda v: v["FIREWALL"] == "1", "ufw"),
-    (lambda v: v["FAIL2BAN"] == "1", "fail2ban"),
+    (lambda v: v["FAIL2BAN"] == "1", "fail2ban python3-systemd"),
     (lambda v: v["AUTO_UPDATES"] == "1", "unattended-upgrades"),
+    (lambda v: v["REDUCE_WRITES"] == "1", "systemd-zram-generator"),
 )
 
 

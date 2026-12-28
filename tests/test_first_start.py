@@ -1,6 +1,8 @@
 """The program that sets up an image for other people, with their pi-setup.txt. Runs it against an empty folder instead of a Pi."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -298,11 +300,46 @@ class ReadyMade(ProjectTest):
         for key in keys:
             self.assertEqual(settings.check(settings.defaults() | self.tool.settings(key)), {}, key)
 
+    def test_only_a_newer_system_is_new(self):
+        refs = """\
+aaaa	refs/heads/arm64
+0000	refs/heads/bookworm-arm64
+1111	refs/tags/2026-11-30-raspios-trixie-arm64
+2222	refs/tags/2026-12-01-raspios-trixie-arm64
+2222	refs/tags/2026-12-20-raspios-trixie-arm64
+0000	refs/tags/2026-12-22-raspios-bookworm-arm64
+3333	refs/tags/2026-12-22-raspios-trixie-armhf
+"""
+
+        def new(*releases: str, more: str = "", draft: bool = False) -> bool:
+            return self.tool.is_new(refs + more, [{"tag_name": name, "draft": draft} for name in releases])
+
+        self.assertTrue(new("images-2026-11-30", "v1.0.0"))
+        self.assertFalse(new("images-2026-12-02-17", "images-2026-10-01"))  # The tag of the 20th has nothing new
+        self.assertFalse(new("images-2026-11-30", draft=True))
+        self.assertFalse(new("v1.0.0"))  # The first time, a person decides
+        forky = "2222	refs/heads/trixie-arm64\n4444	refs/tags/2027-01-05-raspios-forky-arm64\n5555	refs/tags/2027-01-05-raspios-forky-arm64^{}\n"
+        self.assertTrue(new("images-2026-12-02", more=forky))
+        self.assertFalse(new("images-2027-01-05", more=forky))
+
+    def test_new_models(self):
+        official = {
+            "imager": {"devices": [{"name": "Raspberry Pi 6", "description": "And 600", "tags": ["pi6-64bit", "pi6-32bit"]},
+                                   {"name": "Raspberry Pi Zero 2 W", "description": "", "tags": ["pi3-64bit"]},
+                                   {"name": "Raspberry Pi 1", "description": "", "tags": ["pi1-32bit"]}, {"name": "No filtering", "tags": []}]},
+            "os_list": [{"name": "Raspberry Pi OS (32-bit)", "devices": ["pi1-32bit"]}, {"name": "Raspberry Pi OS (64-bit)", "devices": ["pi6-64bit", "pi3-64bit"]}]}
+        found = self.tool.read_devices(official)
+        self.assertEqual(found, {"Raspberry Pi 6": ("And 600", "pi6-64bit"), "Raspberry Pi Zero 2 W": ("", "pi3-64bit")})
+        self.assertEqual(self.tool.models(list(found)), "a Raspberry Pi 6 or Zero 2 W")
+        with mock.patch.object(self.tool.urllib.request, "urlopen", return_value=io.BytesIO(b'{"os_list": []}')), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.tool.devices(), self.tool.DEVICES)
+
     def test_release(self):
         image = {"image_filename": "home-server.img.xz", "release_date": "2026-01-02", "extract_size": 3, "extract_sha256": "a" * 64,
                  "image_download_size": 612_000_000, "image_download_sha256": "b" * 64, "kernel_version": "6"}
         (self.temporary / "server.json").write_text(json.dumps(image))
-        self.tool.write_release(self.temporary, "someone/project", "images-2026-01-02")
+        with mock.patch.object(self.tool, "devices", return_value=self.tool.DEVICES):
+            self.tool.write_release(self.temporary, "someone/project", "images-2026-01-02")
         self.assertEqual((self.temporary / "SHA256SUMS").read_text(), f"{'b' * 64}  home-server.img.xz\n")
         (entry,) = json.loads((self.temporary / self.tool.LIST).read_text())["os_list"]
         self.assertEqual(entry["url"], "https://github.com/someone/project/releases/download/images-2026-01-02/home-server.img.xz")

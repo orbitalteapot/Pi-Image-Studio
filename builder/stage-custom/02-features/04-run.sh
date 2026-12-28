@@ -5,6 +5,8 @@ source ../functions.sh
 if [ -f "${PREPARED_DIR}/connect.key" ]; then
 	install -m 600 "${PREPARED_DIR}/connect.key" "${ROOTFS_DIR}/pi-image-connect.key"
 	on_chroot <<- EOF
+		# Lite only has it since Raspberry Pi OS 13
+		command -v rpi-connect > /dev/null || { apt-get update && apt-get install -y rpi-connect-lite; }
 		folder=/home/${FIRST_USER_NAME}/.config
 		own="-o ${FIRST_USER_NAME} -g ${FIRST_USER_NAME}"
 		install -d -m 700 \$own "\$folder" "\$folder/com.raspberrypi.connect"
@@ -34,5 +36,8 @@ if [ "${FAIL2BAN}" = 1 ]; then
 		[DEFAULT]
 		bantime = 1h
 		maxretry = 5
+		# Raspberry Pi OS 12 (bookworm) looks for a file that isn't there
+		[sshd]
+		backend = systemd
 	EOF
 fi

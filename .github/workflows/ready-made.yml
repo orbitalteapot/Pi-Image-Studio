@@ -1,12 +1,17 @@
 # Makes images that anyone can download and use, without a password in them: whoever uses one
-# fills in pi-setup.txt on the SD card. Start it from the Actions tab. It takes a few hours, and
-# makes a draft release. Look at the draft, and press "Publish release" if it's good.
+# fills in pi-setup.txt on the SD card. It takes a few hours, and makes a draft release. Look at
+# the draft, and press "Publish release" if it's good.
+#
+# Start it from the Actions tab. It also starts by itself when Raspberry Pi has a newer system than
+# our newest images, but not while a draft is still waiting for you.
 #
 # Only starting points that need nothing filled in and that we may pass on. Visual Studio Code's
 # licence doesn't allow that, so "Coding" isn't here.
 name: Ready-made images
 
 on:
+  schedule:
+    - cron: 23 5 * * 3 # Wednesday morning
   workflow_dispatch:
 
 permissions:
@@ -15,8 +20,26 @@ permissions:
 concurrency: ready-made
 
 jobs:
+  look:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Only to see drafts. Without it, GitHub leaves them out
+    outputs:
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          new=$(python3 .github/ready-made.py new "$GITHUB_REPOSITORY")
+          echo "new=$new" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
   # One job, so the images share the base system in Docker's volume
   images:
+    needs: look
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.look.outputs.new == 'true') }}
     runs-on: ubuntu-24.04-arm # About three times faster than emulating a Pi
     timeout-minutes: 330
     permissions:
@@ -84,3 +107,17 @@ jobs:
         env:
           TAG: ${{ steps.draft.outputs.tag }}
         run: gh release delete "$TAG" --yes
+
+  tell:
+    needs: [look, images]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tell
+        with:
+          title: The ready-made images couldn't be made
+          text: Raspberry Pi has a new version, but making the ready-made images with it didn't work. The next try is in a week.

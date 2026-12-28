@@ -11,7 +11,8 @@
 #
 # The emulator is a Raspberry Pi 3 with the image on a USB drive. It uses the image's own kernel: the
 # 64-bit one, which 32-bit images have too, for the Pi 4. It has no graphics chip, Wi-Fi, Bluetooth
-# or internet, and it skips the Pi's firmware, so config.txt isn't tested.
+# or internet, and it skips the Pi's firmware, so config.txt isn't tested. If you built your own kernel
+# (KERNEL=custom), this checks that the Pi runs it. That needs the one for the Pi 3 and 4 (v8).
 set -euo pipefail
 
 here=$(dirname "$(realpath "$0")")
@@ -98,7 +99,11 @@ prepare() {
 		-device usb-kbd -device "usb-net,netdev=net")
 }
 
-for number in 1 2; do
+starts="1 2"
+if [[ $(copy ::cmdline.txt -) == *init=*/firstboot* ]]; then
+	starts="0 1 2" # Raspberry Pi OS 12 (bookworm) first gets itself ready, and restarts by itself
+fi
+for number in $starts; do
 	prepare "$number" # Again for the second start, because the first one changes cmdline.txt
 	python3 "$here/drive.py" "$number" "$size" "$work" "$results" "${qemu[@]}"
 done

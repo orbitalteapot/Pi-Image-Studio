@@ -1,0 +1,29 @@
+# Used by the workflows that run every week by themselves
+name: Tell that something failed
+description: Opens an issue, unless there still is one with the same title. The job needs "issues", "write"
+inputs:
+  title:
+    description: The title of the issue, the same every time
+    required: true
+  text:
+    description: What didn't work, and what it means
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TITLE: ${{ inputs.title }}
+        TEXT: ${{ inputs.text }}
+      run: |
+        open=$(gh issue list --state open --limit 1000 --json title,number --jq '.[] | select(.title == env.TITLE) | .number' | head -1)
+        if [ -n "$open" ]; then
+          echo "Issue $open is still open." | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          gh issue create --title "$TITLE" --body "$TEXT
+
+        What happened: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+        As long as this issue is open, there won't be a new one. Close it when it's solved."
+        fi

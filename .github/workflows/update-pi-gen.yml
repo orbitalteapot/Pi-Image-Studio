@@ -57,6 +57,8 @@ jobs:
         run: sed -i "s/^ARG PIGEN_ARM64=.*/ARG PIGEN_ARM64=$ARM64/; s/^ARG PIGEN_ARMHF=.*/ARG PIGEN_ARMHF=$ARMHF/" Dockerfile
       - name: Run the tests
         run: docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests
+      - name: Look if every app still exists
+        run: docker compose run --rm --entrypoint python3 pi tests/packages.py ${{ matrix.arch }}
       - name: Build an image
         run: docker compose run --rm -e VERBOSE=1 -e PIGEN_VERSION=tested -e ARCH=${{ matrix.arch }} -e FIRST_USER_NAME -e FIRST_USER_PASS pi
       - run: ls -lh output
@@ -98,3 +100,17 @@ jobs:
             gh issue create --title "$title" --body "$body
 
           Open the pull request here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1"
+
+  tell:
+    needs: [look, build, propose]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tell
+        with:
+          title: The newest pi-gen doesn't work yet
+          text: Raspberry Pi has a new version of pi-gen, and the check with it failed. Every build uses that version, unless someone chooses "Tested". The next try is in a week.
