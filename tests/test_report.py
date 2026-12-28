@@ -43,6 +43,9 @@ class Cleaning(unittest.TestCase):
             self.assertIn("[removed]", self.clean(text), text)
             self.assertNotRegex(self.clean(text), "(?i)marlene|bluebook|cachebox|example|family|attic", text)
 
+    def test_lines_for_config_txt(self):
+        self.assertEqual(self.clean("hook: dtparam=secretpin=7 missing", EXTRA_CONFIG="dtoverlay=imx219; dtparam=secretpin=7"), "hook: [removed] missing")
+
     def test_short_values(self):
         found = self.clean("a pi@host chown pi:pi /home/pi apt packages a", FIRST_USER_NAME="pi", FIRST_USER_PASS="a")
         self.assertEqual(found, "[removed] [removed] chown [removed]:[removed] /home/[removed] apt packages [removed]")
