@@ -159,5 +159,5 @@ def versions(_source: str) -> dict:
             "branches": [{"name": name, "kind": kind} for name, kind in (("rpi-7.4.y", "newer"), ("rpi-6.18.y", "recommended"), ("rpi-6.12.y", "older"))]}
 
 
-def models(_arch: str) -> list[dict]:
-    return MODELS
+def models(_arch: str, version: str = "newest") -> list[dict]:
+    return MODELS if version == "newest" else MODELS[:1]

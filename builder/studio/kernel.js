@@ -47,7 +47,7 @@ function learn(answer) {
   for (const action of listeners) action();
   clearTimeout(timer);
   if (state.state === "opening") timer = setTimeout(look, 700);
-  if (state.info) kernel = state.info.model;
+  if (state.info || state.state === "opening") kernel = state.info?.model ?? state.model;
   if (was.number !== state.number) { // Other options, and their menus have other numbers
     helped.clear();
     places.clear();
@@ -291,18 +291,19 @@ async function findMenu(titles, options) {
 async function showView({ arrived = false } = {}) {
   asking.abort();
   asking = new AbortController();
-  const { signal } = asking, { search: text, changed, id } = view(), was = history.state;
+  const { signal } = asking, { search: text, changed, id } = view(), was = history.state, { hash } = location;
+  const left = () => signal.aborted || !isShown() || location.hash !== hash; // You can be on another page before the answer is here
   if (document.activeElement !== search) search.value = text;
   page.classList.toggle("only-changes", changed);
   try {
     if (id && was?.titles && was.number !== state.number) {
       const now = await findMenu(was.titles, { signal });
-      if (signal.aborted) return;
+      if (left()) return;
       history.replaceState(null, "", now ? `#kernel/${now}` : "#kernel");
       return showView({ arrived });
     }
-    const hash = location.hash, answer = text ? await ask("search", { text }, { signal }) : await ask("page", { id }, { signal });
-    if (signal.aborted) return;
+    const answer = text ? await ask("search", { text }, { signal }) : await ask("page", { id }, { signal });
+    if (left()) return;
     if (id && !text) history.replaceState({ number: state.number, titles: [...answer.path.filter((menu) => menu.id && menu.id !== id).map((menu) => menu.title), answer.title] }, "", hash);
     const heading = text ? "Search" : id ? answer.title : "Kernel options";
     title.textContent = heading;
@@ -319,6 +320,7 @@ async function showView({ arrived = false } = {}) {
     if (arrived) arrive(hash, answer, text);
     if (target) point();
   } catch (error) {
+    if (left()) return;
     if (error.status !== 422 || !id || text) return trouble(error);
     history.replaceState(null, "", "#kernel"); // An old address: the menus of another version have other numbers
     toast(error.message);

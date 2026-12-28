@@ -552,6 +552,12 @@ def save(path: Path, values: Values) -> None:
 # ---- Suggestions ----
 
 
+@lru_cache
+def country_of_zone() -> dict[str, str]:
+    lines = (ZONEINFO / "zone.tab").read_text().splitlines()
+    return {line.split("\t")[2]: line.split("\t")[0] for line in lines if line and not line.startswith("#")}
+
+
 def region_defaults(country: str) -> Values:
     """Good starting points for a country"""
     languages = [name for name in (f"en_{country}.UTF-8", f"en_{country}") if name in locales()]
@@ -564,6 +570,11 @@ def region_defaults(country: str) -> Values:
 
 def for_country(values: Values, country: str) -> Values:
     """What to change when you choose another country: only what still belongs to the one before, so nothing that you chose yourself."""
-    old = values["WPA_COUNTRY"]
-    before = region_defaults(old if old in countries() else SETTINGS["WPA_COUNTRY"].default)
-    return {name: value for name, value in region_defaults(country).items() if values[name] == before[name] or problem_with(name, values[name])}
+    old = values["WPA_COUNTRY"] if values["WPA_COUNTRY"] in countries() else SETTINGS["WPA_COUNTRY"].default
+    before, zone = region_defaults(old), country_of_zone().get(values["TIMEZONE_DEFAULT"])
+    changes = {name: value for name, value in region_defaults(country).items() if values[name] == before[name] or problem_with(name, values[name])}
+    if zone == country:  # A country can have more than one
+        changes.pop("TIMEZONE_DEFAULT", None)
+    elif zone == old:
+        changes["TIMEZONE_DEFAULT"] = usual_time_zone(country)
+    return changes

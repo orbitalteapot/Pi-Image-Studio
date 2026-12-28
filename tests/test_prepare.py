@@ -165,6 +165,19 @@ class Everything(ProjectTest):
         self.assertEqual(result.stdout.count("Note:"), 1)
         self.assertIn("no overlay called nothing-like-this", result.stdout)
 
+    def test_an_overlay_from_setup_sh_is_not_missing(self):
+        self.put("setup.sh", 'touch "$PI/overlays/my-hat.dtbo"; cat "$PI/config.txt"\n')
+        self.make(EXTRA_CONFIG="dtoverlay=my-hat;dtoverlay=nothing-like-this")
+        boot = self.temporary / "pi/boot/firmware"
+        (boot / "overlays").mkdir(parents=True)
+        (boot / "config.txt").touch()
+        in_image = 'log() { echo "$1"; }; on_chroot() { sed "s|/pi-image-build|$ROOTFS_DIR/pi-image-build|g" | bash -e; }; export -f log on_chroot; exec bash -e 00-run.sh'  # There is no chroot here
+        result = subprocess.run(["bash", "-c", in_image], cwd=ROOT / "builder/stage-custom/04-yours", check=True, capture_output=True, text=True,
+                                env={"PATH": "/usr/bin:/bin", "PI": str(boot), "ROOTFS_DIR": str(self.temporary / "pi"), "PREPARED_DIR": str(self.out), "CUSTOMIZE_DIR": str(self.project / "nothing")})
+        self.assertTrue((boot / "overlays/my-hat.dtbo").exists())
+        self.assertRegex(result.stdout, r"(?s)setup\.sh.*dtoverlay=my-hat\n.*Note: There is no overlay called nothing-like-this")  # setup.sh can change your lines
+        self.assertEqual(result.stdout.count("Note:"), 1)
+
     def test_look(self):
         files = self.make(WELCOME_TEXT="Hello", IMAGE_TYPE="desktop")
         self.assertEqual(self.read("rootfs/usr/local/share/pi-image/banner"), "Hello #00e5a0\n")

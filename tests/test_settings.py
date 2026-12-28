@@ -134,6 +134,14 @@ class Region(unittest.TestCase):
         self.assertEqual(settings.for_country(values(KEYBOARD_KEYMAP="de", TIMEZONE_DEFAULT="Europe/Madrid"), "SE"), {"LOCALE_DEFAULT": "en_GB.UTF-8"})
         self.assertEqual(settings.for_country(values(KEYBOARD_KEYMAP="nonsense", TIMEZONE_DEFAULT="Europe/Madrid", LOCALE_DEFAULT="nb_NO.UTF-8"), "SE"), {"KEYBOARD_KEYMAP": "se"})
 
+    def test_every_time_zone_of_a_country_belongs_to_it(self):
+        in_chicago = values(WPA_COUNTRY="US", LOCALE_DEFAULT="en_US.UTF-8", KEYBOARD_KEYMAP="us", TIMEZONE_DEFAULT="America/Chicago")
+        self.assertEqual(settings.for_country(in_chicago, "NO"), settings.region_defaults("NO"))
+        self.assertNotIn("TIMEZONE_DEFAULT", settings.for_country(in_chicago, "US"))
+        self.assertNotIn("TIMEZONE_DEFAULT", settings.for_country({**in_chicago, "TIMEZONE_DEFAULT": "Asia/Tokyo"}, "NO"))
+        self.assertNotIn("TIMEZONE_DEFAULT", settings.for_country({**in_chicago, "TIMEZONE_DEFAULT": "Australia/Perth"}, "AU"))
+        self.assertEqual(settings.for_country({**in_chicago, "WPA_COUNTRY": "XX", "TIMEZONE_DEFAULT": "Mars"}, "NO")["TIMEZONE_DEFAULT"], "Europe/Oslo")
+
     def test_every_country_gets_valid_suggestions(self):
         for country in settings.countries():
             for name, value in settings.region_defaults(country).items():

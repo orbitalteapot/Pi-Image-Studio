@@ -33,7 +33,7 @@ from .apps import APPS, PRESETS
 from .build import BuildError, Stopped
 from .prepare import PICTURES as WALLPAPER_TYPES
 from .prepare import has_wifi_file
-from .settings import SETTINGS, Values
+from .settings import SETTINGS, Values, country_of_zone
 from .splash import ANIMATION_TYPES, BEST_MOMENT, LOGO_TYPES, Splash, SplashError, find_file, to_rgba, wallpaper
 from .themes import THEMES
 
@@ -141,12 +141,6 @@ def estimate_size(values: Values) -> int:
     if not settings.check_apps(values["APPS"]):
         size += sum(APPS[key].megabytes or CONTAINER_SIZE * APPS[key].container for key in settings.chosen_apps(values))
     return size
-
-
-@lru_cache
-def country_of_zone() -> dict[str, str]:
-    lines = (settings.ZONEINFO / "zone.tab").read_text().splitlines()
-    return {line.split("\t")[2]: line.split("\t")[0] for line in lines if line and not line.startswith("#")}
 
 
 @lru_cache
@@ -411,7 +405,7 @@ class KernelMenu:
     def forget(self, state: str = "closed", message: str = "") -> None:
         self.stop.set()
         self.state, self.message = state, message  # closed, opening, open, failed
-        self.menu, self.info, self.wanted, self.setup = None, None, None, ""
+        self.menu, self.info, self.wanted, self.setup, self.model = None, None, None, "", ""
         self.steps: list[str] = []
         self.line = ""
         self.number = next(self.numbers)
@@ -420,7 +414,7 @@ class KernelMenu:
         self.right_setup()
         with self.lock:
             return {"state": self.state, "steps": [*self.steps], "step": self.steps[-1] if self.steps else "", "line": self.line,
-                    "message": self.message, "info": self.info, "number": self.number}
+                    "message": self.message, "model": self.model, "info": self.info, "number": self.number}
 
     def right_setup(self) -> None:
         """The options belong to a setup, and the terminal can switch to another one."""
@@ -435,7 +429,7 @@ class KernelMenu:
             return ""
 
     def open(self, values: Values, model: str) -> None:
-        wanted, setup = {name: values[name] for name in ("ARCH", *KERNEL)}, setups.in_use(self.project)
+        wanted, setup = {name: values[name] for name in ("ARCH", "OS_VERSION", *KERNEL)}, setups.in_use(self.project)
         with self.lock:
             if self.state in ("opening", "open") and (self.wanted, self.setup) == (wanted, setup) and model in ("", self.info["model"] if self.info else self.model):
                 return
@@ -651,7 +645,7 @@ class Studio:
             "values": public(loaded.values), "saved_secrets": saved_secrets(loaded.values),
             "new": not self.config.exists(), "notes": loaded.notes + loaded.errors,
             "countries": [{"code": code, "name": name} for code, name in settings.country_names().items()],
-            "time_zones": settings.time_zones(), "locales": settings.locales(),
+            "time_zones": settings.time_zones(), "country_of_zone": country_of_zone(), "locales": settings.locales(),
             "keyboards": [{"code": code, "name": name} for code, name in settings.keyboards().items()],
             "custom": self.pictures.present(), "build": {"state": self.build.state if self.build.setup == setups.in_use(self.project) else "idle"},
             **self.list_setups(), "version": self.version(),
@@ -756,17 +750,22 @@ class Studio:
         return self.list_setups()
 
     def rename_setup(self, body: dict) -> dict:
+        name, to = given_name(body, "name"), given_name(body, "to")
         with self.changing_setups(), self.kernel.lock:
-            current = setups.in_use(self.project)
-            setups.rename(self.project, given_name(body, "name"), given_name(body, "to"))
+            name = setups.find(name, setups.all_names(self.project)) or name
+            setups.rename(self.project, name, to)
             for user in (self.build, self.kernel):
-                if user.setup == current:
-                    user.setup = setups.in_use(self.project)
+                if user.setup == name:
+                    user.setup = to
         return self.list_setups()
 
     def delete_setup(self, body: dict) -> dict:
+        name = given_name(body, "name")
         with self.changing_setups():
-            setups.delete(self.project, given_name(body, "name"))
+            name = setups.find(name, setups.all_names(self.project)) or name
+            setups.delete(self.project, name)
+            if self.build.setup == name:  # A new one with this name didn't build it
+                self.build.setup = ""
         return self.list_setups()
 
     # The kernel. A menu number tells which kernel's options a page shows
@@ -783,7 +782,7 @@ class Studio:
 
     def kernel_models(self, query: dict) -> dict:
         with explained():
-            return {"models": engine().models(given_model(query))}
+            return {"models": engine().models(given_model(query), given_version(query))}
 
     def kernel_state(self, _query: dict) -> dict:
         patches = sorted(path.name for path in self.kernel.file.parent.glob("*.patch"))
@@ -907,6 +906,13 @@ def given_model(query: dict) -> str:
     if problem := settings.problem_with("ARCH", arch := query.get("arch") or SETTINGS["ARCH"].default):
         raise Refused(400, f"arch {problem}.")
     return arch
+
+
+def given_version(query: dict) -> str:
+    """Of Raspberry Pi OS."""
+    if problem := settings.problem_with("OS_VERSION", version := query.get("os") or SETTINGS["OS_VERSION"].default):
+        raise Refused(400, f"os {problem}.")
+    return version
 
 
 @contextmanager

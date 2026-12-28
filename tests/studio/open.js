@@ -38,9 +38,9 @@ after(async () => {
 });
 
 /** What the tests need: page, the place of a setting, and short ways to do what every test does. */
-export async function open(t, { width = 1280, height = 900, dark = false } = {}) {
+export async function open(t, { width = 1280, height = 900, dark = false, zone = "Europe/Oslo" } = {}) {
   const address = `http://localhost:${port++}/`, errors = [];
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: dark ? "dark" : "light", locale: "en-GB", timezoneId: "Europe/Oslo" });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: dark ? "dark" : "light", locale: "en-GB", timezoneId: zone });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => errors.push(error.stack));
@@ -71,6 +71,7 @@ export async function open(t, { width = 1280, height = 900, dark = false } = {})
     elsewhere: (path, body) => page.evaluate(async ([to, what]) => { await fetch(to, { method: "POST", headers: { "X-Pi-Image": "1" }, body: JSON.stringify(what) }); }, [path, body]),
     row: (name) => page.locator(`#row-${name}`),
     choose: (setting, name) => page.locator(`#row-${setting}`).getByRole("radio", { name }).check(),
+    showAdvanced: () => page.evaluate(() => { for (const part of document.querySelectorAll("#sections details")) part.open = true; }),
     logIn: async () => {
       await page.getByLabel("Username", { exact: true }).fill("kari");
       await page.getByLabel("Password", { exact: true }).fill("hunter22");

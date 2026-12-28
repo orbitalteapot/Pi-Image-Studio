@@ -51,7 +51,8 @@ def problem_with(key: str) -> str | None:
     """What is wrong with one key, or None."""
     if "PRIVATE KEY" in key:
         return "is the private key, which nobody else should have. Use the file that ends in .pub"
-    if not (match := re.fullmatch(r"((?:ssh|ecdsa|sk)-[a-z0-9@.-]+) ([A-Za-z0-9+/=]+)( [^\"$`\\]*)?", key)):
+    # The comment can be anything on one line, such as azuread\kari@PC. Nothing runs it: build.py and prepare.py pass it on as text
+    if not (match := re.fullmatch(r"((?:ssh|ecdsa|sk)-[a-z0-9@.-]+) ([A-Za-z0-9+/=]+)( [^\x00-\x1f\x7f-\x9f]*)?", key)):
         return STRANGE
     kind = match[1]
     if kind == "ssh-dss":

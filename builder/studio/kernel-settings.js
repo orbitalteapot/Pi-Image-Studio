@@ -135,7 +135,7 @@ export function kernelModelsField(setting, change) {
     if (models.length && split(value).some((name) => !models.some(({ key }) => key === name))) change(setting.name, split(value).filter((name) => models.some(({ key }) => key === name)).join(" "));
     draw();
   });
-  return { node, show: (now, values) => { value = now; draw(); if (values.KERNEL === "custom") ask({ arch: values.ARCH }); } };
+  return { node, show: (now, values) => { value = now; draw(); if (values.KERNEL === "custom") ask({ arch: values.ARCH, os: values.OS_VERSION }); } };
 }
 
 // ---- The rest of the section ----
