@@ -6,6 +6,7 @@ import shutil
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 import test_build
 import test_studio
@@ -144,6 +145,14 @@ class Folder(ProjectTest):
         images.delete(self.project, packed)
         self.assertEqual((self.output / images.START_HERE).read_text(), ".html of old-lite-arm64-2026-01-01.img.xz")
         self.assertEqual(list(self.output.glob("pi-*")), [])
+
+    def test_an_image_that_is_open_in_another_program(self):
+        """Windows doesn't let you delete it then."""
+        image = self.make("pi-lite-arm64-2026-01-02.img", 1, ".html")
+        images.save_setups(self.project, {image.name: "My Pi"})
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError), self.assertRaises(PermissionError):
+            images.delete(self.project, image)
+        self.assertEqual([(found["setup"], found["guide"]) for found in images.describe(self.project)], [("My Pi", True)])
 
     def test_a_guide_from_an_older_version_stays(self):
         self.make("a-lite-arm64-2026-01-02.img")

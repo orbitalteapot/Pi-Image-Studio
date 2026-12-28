@@ -57,6 +57,19 @@ mount error: could not resolve address for {}: Unknown error
 mount.cifs //{}/photos /mnt
 mount.nfs {}:/photos /mnt
 proxy {}:8080
+curl: (5) Could not resolve proxy: {}
+PING {} (127.0.0.1) 56(84) bytes of data.
+--- {} ping statistics ---
+traceroute to {} (127.0.0.1), 30 hops max, 60 byte packets
+ERROR: The certificate of ‘{}’ is not trusted.
+The certificate's owner does not match hostname ‘{}’
+errorCode=19 CUID#7 - Name resolution for {} failed:No address returned
+getaddrinfo({}): Temporary failure in name resolution
+Could not connect to Redis at {}:6379: Connection refused
+psql: error: could not translate host name "{}" to address: Temporary failure in name resolution
+psql: error: connection to server at "{}" (127.0.0.1), port 5432 failed: Connection refused
+ERROR 2002 (HY000): Can't connect to server on '{}' (115)
+dial tcp {}:8080: connect: connection refused
 """.strip().splitlines()
 
 # From logs of real builds
@@ -83,6 +96,12 @@ setup.sh: line 3: nginks: command not found
 /usr/bin/ld: cannot find libfoo.so: No such file or directory
 make[3]: *** [../scripts/Makefile.build:287: drivers/scsi/scsi_error.o] Error 1
 fs/btrfs/super.c:123:45: error: 'foo' undeclared (first use in this function)
+hello.c:12, from other.c:4:
+error: patch failed: Makefile:12
+my-hat.dts:12.3-14: ERROR (syntax error): at Makefile:12: not finished
+  GEN     modules.builtin
+aarch64-linux-gnu-ld:./arch/arm64/kernel/vmlinux.lds:33: syntax error
+Started at 2026-12-28T03:27:14
   INSTALL debian/linux-image-6.18.70-studio-rpi-v8/lib/modules/6.18.70-studio-rpi-v8/kernel/drivers/md/dm-mirror.ko.xz
 dtc: /boot/firmware/overlays/vc4-kms-v3d.dtbo and /boot/firmware/config.txt
 Failed to connect to bus: No medium found
@@ -141,7 +160,7 @@ class Cleaning(unittest.TestCase):
                 if "located at" in line and "." not in server:
                     continue  # Nothing says that this word is a server
                 self.assertNotIn("hansen", clean(line.replace("{}", server)).lower(), line)
-        for line in ("certificate is valid for *.hansen.no", "no_proxy=.hansen.no", "backup of files.hansen.no done", "/etc/nginx/sites-enabled/files.hansen.no", "from hansen.sh", "nas_1.hansen.no."):
+        for line in ("certificate is valid for *.hansen.no", "no_proxy=.hansen.no", "backup of files.hansen.no done", "/etc/nginx/sites-enabled/files.hansen.no", "from hansen.sh", "/etc/letsencrypt/live/hansen.sh/fullchain.pem", "nas_1.hansen.no."):
             self.assertNotIn("hansen", clean(line), line)
         self.assertEqual(clean("wget: unable to resolve host address 'files.hansen.no'"), "wget: unable to resolve host address '[removed]'")
 

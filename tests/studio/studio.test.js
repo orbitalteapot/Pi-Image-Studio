@@ -338,6 +338,21 @@ test("leaving the options while they load", async (t) => {
   await page.locator(".index a", { hasText: "File systems" }).click();
   await page.locator(".kernel .dock").getByRole("link", { name: "Done" }).click();
   await isAt("#settings", "#settings");
+  // The same when the menu has another number now, or isn't there any more
+  const leave = async () => {
+    await page.locator(".kernel .dock").getByRole("link", { name: "Done" }).click();
+    await isAt("#settings", "#settings");
+  };
+  for (const index of [1, 0]) {
+    await page.goBack();
+    await it.heading("File systems");
+    await model.selectOption({ index });
+    await page.locator("#kernel-steps li").first().waitFor();
+    await leave();
+  }
+  await page.goto(`${it.address}#kernel/999999`);
+  await leave();
+  assert.equal(await toast.count(), 0);
   await page.unroute(/api\/kernel\/page/);
 
   // Another change ends the offer to undo the one before, also a switch in the settings and another model

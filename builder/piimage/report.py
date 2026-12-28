@@ -57,24 +57,25 @@ ADDRESS = re.compile(r"""(?P<keep>\b[a-z][a-z0-9+.-]*://|(?<![\w:/])//)(?P<host>
 # The places where programs write the name of a server, also one without dots such as "nas"
 _QUOTE, _HOST = "[('\"\u2018\u201c]*", r"(?P<host>[^\W\d_][\w.-]*|\d[\w-]*[^\W\d][\w.-]*)"
 SERVERS = [re.compile(pattern, re.IGNORECASE) for pattern in (
-    rf"(?P<keep>\bresolv(?:e|ing)\s+(?:(?:the\s+)?(?:host(?:name)?|server|address)(?:\s+(?:address|name))?(?:\s+for)?:?\s+{_QUOTE}|[('\"\u2018]|(?=[\w-]+(?:\s\(|\.\.\.)))){_HOST}",
+    rf"(?P<keep>\bresolv(?:e|ing)\s+(?:(?:the\s+)?(?:host(?:name)?|server|address|proxy)(?:\s+(?:address|name))?(?:\s+for)?:?\s+{_QUOTE}|[('\"\u2018]|(?=[\w-]+(?:\s\(|\.\.\.)))){_HOST}",
     rf"(?P<keep>\bconnect(?:ing|ed|ion)?\s+(?:to|with|from|(?:closed|reset|refused)\s+by)\s+(?:(?:the\s+)?(?:remote\s+)?(?:host|server|address)\s+)?{_QUOTE}){_HOST}",
-    rf"(?P<keep>host(?:name)?['\"]?\s*(?:=|:\s)\s*{_QUOTE}|\b(?:look\s+up|unknown\s+host|bad\s+address|lookup|ENOTFOUND|EAI_AGAIN)\s+{_QUOTE}|\b(?:host|added)\s+['\"\u2018]){_HOST}",
+    rf"(?P<keep>host(?:name)?['\"]?\s*(?:=|:\s)\s*{_QUOTE}|\b(?:look\s+up|unknown\s+host|bad\s+address|lookup|ENOTFOUND|EAI_AGAIN|resolution\s+for)\s+{_QUOTE}|\b(?:host(?:\s*name)?|added|certificate\s+of|server\s+(?:at|on))\s+['\"\u2018]){_HOST}",
+    rf"(?P<keep>\bgetaddrinfo\(|\b(?:ping|traceroute\s+to)\s+(?=[\w-]+\s\()|--- (?=[\w-]+ ping\b)|\b(?:at|tcp|udp)\s+(?!(?:line|Makefile|Kconfig):|\d{{4}}-)(?=[\w-]*[a-z][\w-]*:\d)){_HOST}",
     rf"(?P<keep>\bhost\s+){_HOST}(?=\s+port\b)",
     rf"(?P<keep>(?<![\w.-])){_HOST}(?=(?:\s+(?:port\s+)?\d+)?:\s+(?:Name or service not known|Temporary failure in name resolution|No address associated|nodename nor servname|Unknown host))",
     rf"(?P<keep>['\"]){_HOST}(?=['\"],\s*\d{{2,5}}\b)",  # ('nas', 80)
     rf"(?P<keep>\(){_HOST}(?=\)(?:\||\.\.\.))",  # wget
     rf"(?P<keep>(?<![\w/.-])){_HOST}(?=:/[^/\s])",  # nas:/photos
-    rf"(?P<keep>(?<![\w/.-])(?!(?:Get|Hit|Ign|Err|line):)){_HOST}(?=:\d{{2,5}}\b(?!:))",  # nas:8080
+    rf"(?P<keep>(?<![\w/.-])(?!(?:Get|Hit|Ign|Err|line|Makefile|Kconfig):))(?P<host>[^\W\d_][\w-]*|\d[\w-]*[^\W\d][\w-]*)(?=:\d{{2,5}}\b(?!:))",  # nas:8080, but not main.c:12
 )]
 # What can come there without being a server
-NO_SERVER = {"a", "an", "the", "your", "it", "bus", "d-bus", "system", "server", "host", "hostname", "address", "localhost", "local", "remote", "socket", "port", "docker", "daemon", "key", "dbus", "failed", "removed"}
+NO_SERVER = {"a", "an", "the", "your", "it", "bus", "d-bus", "system", "server", "host", "hostname", "address", "localhost", "local", "remote", "socket", "port", "docker", "daemon", "key", "dbus", "failed", "removed", "at", "on"}
 
 # Every other word with dots may be a server too, unless it ends like a file, a unit or an error of Python
 DOTTED = re.compile(r"(?<![\w-])[\w-]+(?:\.[\w-]+)+")
-FILES = set("""asc bak bin bz2 cfg conf config cpp crt css csv dat db deb defconfig defs desktop diff dsc dtb dtbo dts dtsi elf env example fat fuse gif git gpg gz html ids img ini iso jpeg jpg js json key ko list lock log
-    lz4 nmconnection old orig otf patch pem php plymouth png postinst postrm preinst prerm pyc rules sample script service sig sock socket sources sqlite svg swap tar target template tgz theme timer
-    tmp toml ttf txt udeb webp whl woff woff2 xml xz yaml yml zst device mount path scope slice automount wants requires""".split())
+FILES = set("""asc bak bin buildinfo builtin bz2 cfg changes cnf conf config cpio cpp crt css csv dat db dbg deb defconfig defs desktop diff dsc dtb dtbo dts dtsi elf env example fat fuse gif git gpg gz html ids img ini iso jpeg jpg js json key ko lds list lock log
+    lz4 map modinfo nmconnection old order orig otf patch pem php plymouth png postinst postrm preinst prerm pyc rules sample script service sig sock socket sources sqlite svg swap symvers tar target template tgz theme timer
+    tmp toml ttf txt udeb unstripped webp whl woff woff2 xml xz yaml yml zst device mount path scope slice automount wants requires""".split())
 # These are also the end of an address, such as hansen.sh. In a path it is a file, and these are the names that are in every log
 FILES_AND_ADDRESSES = {"ac", "am", "build", "cc", "in", "info", "la", "link", "md", "mk", "network", "new", "pl", "pub", "py", "rs", "sh", "so", "zip"}
 KNOWN_FILE = re.compile(r"(?:\d\d-run(?:-chroot)?|build|common|first-boot|functions|prerun|setup)\.sh|lib[\w+-]+\.so|Makefile\.\w+|README\.md|setup\.py", re.IGNORECASE)
@@ -137,7 +138,7 @@ def is_harmless(match: re.Match) -> bool:
     if re.fullmatch(r"(?:\d+\.){2,}\w+", name):
         return True  # 1.3.dfsg
     if ending in FILES_AND_ADDRESSES:
-        in_path = match.string[max(0, match.start() - 1):match.start()] == "/"
+        in_path = match.string[max(0, match.start() - 1):match.start()] == "/" and match.string[match.end():match.end() + 1] != "/"  # A folder can have the name of a website
         return bool(KNOWN_FILE.fullmatch(name)) or in_path and name.count(".") == 1
     return ending in FILES or len(ending) == 1 or bool(PYTHON.match(match.string, match.start()))
 

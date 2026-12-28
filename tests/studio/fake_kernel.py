@@ -45,7 +45,7 @@ class Menu:
     def open(cls, _values, project: Path, emit: Callable, model: str = "", _stop=None) -> "Menu":
         for label in ("Installing the tools", "Downloading Linux from GitHub", "Reading the options"):
             emit({"type": "step", "label": label})
-            time.sleep(0.4)  # Long enough to see it
+            time.sleep(0.7)  # Long enough to see it, and to go to the settings and back
         return cls(project, model or "v8")
 
     def __init__(self, project: Path, model: str) -> None:
