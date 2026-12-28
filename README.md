@@ -13,14 +13,16 @@ Write it to an SD card, turn the Pi on, and it's ready. No screen or keyboard ne
 
 ## The app: no terminal needed
 
-Download Pi Image Studio for your computer from the [releases page](https://github.com/orbitalteapot/Pi-Image-Studio/releases) and open it:
+Download Pi Image Studio for your computer and open it:
 
-| Your computer | File |
+| Your computer | Download |
 | --- | --- |
-| Windows | `Pi-Image-Studio-Windows.exe` |
-| Mac | `Pi-Image-Studio-Mac.dmg` |
-| Ubuntu, Debian and similar | `Pi-Image-Studio-Linux-amd64.deb` |
-| Other Linux | `Pi-Image-Studio-Linux-x86_64.AppImage` |
+| Windows | [Pi-Image-Studio-Windows.exe](https://github.com/orbitalteapot/Pi-Image-Studio/releases/latest/download/Pi-Image-Studio-Windows.exe) |
+| Mac | [Pi-Image-Studio-Mac.dmg](https://github.com/orbitalteapot/Pi-Image-Studio/releases/latest/download/Pi-Image-Studio-Mac.dmg) |
+| Ubuntu, Debian and similar | [Pi-Image-Studio-Linux-amd64.deb](https://github.com/orbitalteapot/Pi-Image-Studio/releases/latest/download/Pi-Image-Studio-Linux-amd64.deb) |
+| Other Linux | [Pi-Image-Studio-Linux-x86_64.AppImage](https://github.com/orbitalteapot/Pi-Image-Studio/releases/latest/download/Pi-Image-Studio-Linux-x86_64.AppImage) |
+
+What is new in each version is on the [releases page](https://github.com/orbitalteapot/Pi-Image-Studio/releases).
 
 The app needs Docker, and helps you to get it. Docker Desktop is free for personal use. The first start takes a few minutes. The app also tells you when there is a new version of it. For that it asks GitHub once a day, and sends nothing about you. You can turn that off in the Help menu.
 
@@ -29,7 +31,7 @@ Your settings and images are in the folder "Pi Image Studio" in your Documents. 
 <details>
 <summary><b>Your computer warns about the app</b></summary>
 
-The app isn't signed, because the certificates for that cost money every year. So your computer doesn't know who made it. Only go on if you downloaded it from the page above.
+The app isn't signed, because the certificates for that cost money every year. So your computer doesn't know who made it. Only go on if you downloaded it with one of the links above.
 
 - **Windows** says "Windows protected your PC". Choose **More info**, then **Run anyway**. If Smart App Control is on, Windows can block the app completely. Then use the terminal, as described below.
 - **Mac**: drag the app to Applications and open it. macOS refuses the first time. Choose **Done**, open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**.
@@ -281,11 +283,15 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 
 Every build uses the newest pi-gen from Raspberry Pi's repository. If a new version ever breaks something, choose **Advanced → Raspberry Pi's build tool → Tested**. That is the version in the [Dockerfile](Dockerfile), and a [weekly check on GitHub](.github/workflows/update-pi-gen.yml) suggests an update when images built with a newer one work: they are started in an emulator, twice.
 
-Every week, GitHub also looks if Raspberry Pi has a newer system than the [ready-made images](https://github.com/orbitalteapot/Pi-Image-Studio/releases), and then makes a draft with new ones. And it opens the menu of the newest kernels, to see if that still works. If a weekly check fails, there is one issue about it. GitHub pauses these checks when nothing has happened in the repository for 60 days. You can switch them on again in the Actions tab.
+Every week, GitHub also looks if Raspberry Pi has a newer system than the [ready-made images](https://github.com/orbitalteapot/Pi-Image-Studio/releases), and then makes a draft with new ones. And it opens the menu of the newest kernels, to see if that still works. Once a month it downloads all Docker apps, starts them and logs in, and looks for newer versions of what this project uses. If a check fails, there is one issue about it.
 
-You can also start **Ready-made images**, **Desktop app** and **Kernel** yourself in the Actions tab. The first two can make a draft release, which you check and publish yourself. The last one builds an image with its own kernel and starts it in an emulator.
+GitHub pauses these checks when nothing has happened in the repository for 60 days. After 45 quiet days there is an issue about it. Merge a waiting pull request then, or switch the checks on again in the Actions tab when they have stopped.
+
+You can also start **Ready-made images**, **Desktop app**, **Kernel** and **Apps** yourself in the Actions tab. The first two can make a draft release, which you check and publish yourself. **Kernel** builds an image with its own kernel and starts it in an emulator, and **Apps** starts the Docker apps you choose.
 
 To run the tests: `docker compose run --rm --entrypoint python3 pi -m unittest discover -s tests`
+
+To use Studio in a real browser, with a pretended build, you also need Node.js. Do this in the folder [tests/studio](tests/studio): `npm ci`, `npx playwright-core install chromium-headless-shell` and `npm test`.
 
 </details>
 

@@ -281,7 +281,12 @@ async function showView({ arrived = false } = {}) {
     document.title = `${text || heading} · ${id ? "Kernel options · " : ""}Pi Image Studio`;
     if (arrived) arrive(hash, answer, text);
     if (target) point();
-  } catch (error) { trouble(error); }
+  } catch (error) {
+    if (error.status !== 422 || !id || text) return trouble(error);
+    history.replaceState(null, "", "#kernel"); // An old address: the menus of another version have other numbers
+    toast(error.message);
+    await showView({ arrived });
+  }
 }
 
 /** path is null on the first page. */

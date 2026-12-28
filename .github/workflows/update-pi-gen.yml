@@ -37,6 +37,27 @@ jobs:
           fi
           printf '%s\n' "arm64=$arm64" "armhf=$armhf" "new=$new" >> "$GITHUB_OUTPUT"
 
+  # GitHub pauses all weekly and monthly checks when nothing has happened here for 60 days. It
+  # doesn't like workflows that keep themselves going, so this tells you in time
+  remind:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        run: |
+          days=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          echo "The last change was $days days ago." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "days=$days" >> "$GITHUB_OUTPUT"
+      - if: steps.look.outputs.days >= 45
+        uses: ./.github/actions/tell
+        with:
+          title: The weekly checks stop soon
+          text: Nothing has changed here for ${{ steps.look.outputs.days }} days. After 60 days, GitHub pauses the weekly and monthly checks. Is a pull request waiting? Merging one keeps the checks going. If they have stopped already, choose each one in the Actions tab and press "Enable workflow".
+
   build:
     needs: look
     if: needs.look.outputs.new == 'true'

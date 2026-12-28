@@ -14,3 +14,4 @@ customize/wallpaper.*
 customize/kernel/kernel.config
 
 __pycache__/
+node_modules/

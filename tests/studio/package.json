@@ -1,0 +1,12 @@
+{
+  "name": "studio-test",
+  "description": "Uses Studio in a real browser",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

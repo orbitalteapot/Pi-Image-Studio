@@ -1,0 +1,77 @@
+# Downloads the Docker apps, starts them and logs in, on the same kind of processor as a Pi has. Once a
+# month all of them, because their makers bring out new versions, and for a pull request those that it changes.
+name: Apps
+
+on:
+  schedule:
+    - cron: 23 3 5 * * # The 5th of every month
+  pull_request:
+    paths: [builder/apps/**, tests/start/apps.py, .github/workflows/apps.yml]
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: Only these, such as pihole nextcloud
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apps:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # Of a pull request, HEAD^1 is what it was before
+
+      - name: Choose the apps
+        id: choose
+        env:
+          APPS: ${{ inputs.apps }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- tests/start/apps.py .github/workflows/apps.yml; then
+            # An app in Docker has a folder. The others are part of the image, and tested with it
+            APPS=$(git diff --name-only HEAD^1 HEAD -- builder/apps | sed -E 's|^builder/apps/([a-z]+).*|\1|' | sort -u | while read -r app; do
+              if [ -d "builder/apps/$app" ]; then echo "$app"; fi
+            done | xargs)
+            APPS=${APPS:-none}
+          fi
+          echo "apps=$APPS" >> "$GITHUB_OUTPUT"
+          echo "Apps: ${APPS:-all}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Make this computer look like a Pi
+        if: steps.choose.outputs.apps != 'none'
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-pil
+          sudo useradd --non-unique --uid 1000 pi
+          # GitHub lets everyone write in new files in /opt. MariaDB doesn't trust such files
+          sudo setfacl --remove-default /opt
+          # Pi-hole answers the questions of the network itself
+          sudo cp /run/systemd/resolve/resolv.conf /run/resolv.conf
+          sudo systemctl mask --now systemd-resolved
+          sudo ln -sf /run/resolv.conf /etc/resolv.conf
+
+      - name: Start the apps
+        if: steps.choose.outputs.apps != 'none'
+        run: sudo xargs python3 tests/start/apps.py <<< "$APPS"
+        env:
+          APPS: ${{ steps.choose.outputs.apps }}
+
+  tell:
+    needs: apps
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/tell
+        with:
+          title: Some apps don't work any more
+          text: The monthly check downloaded all Docker apps and started them. At least one of them didn't work. The log says which. The next try is in a month.

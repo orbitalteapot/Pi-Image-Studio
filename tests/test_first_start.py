@@ -343,7 +343,9 @@ aaaa	refs/heads/arm64
         self.assertEqual((self.temporary / "SHA256SUMS").read_text(), f"{'b' * 64}  home-server.img.xz\n")
         (entry,) = json.loads((self.temporary / self.tool.LIST).read_text())["os_list"]
         self.assertEqual(entry["url"], "https://github.com/someone/project/releases/download/images-2026-01-02/home-server.img.xz")
-        self.assertIn("612 MB", (self.temporary / "notes.md").read_text())
+        notes = (self.temporary / "notes.md").read_text()
+        self.assertIn("612 MB", notes)
+        self.assertRegex(notes, "^<!-- .*latest release.* -->\nReady-made images for a Raspberry Pi 5, 4, 3 or Zero 2 W")
 
 
 if __name__ == "__main__":
