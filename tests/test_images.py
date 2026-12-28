@@ -6,6 +6,7 @@ import shutil
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 import test_build
 import test_studio
@@ -127,6 +128,31 @@ class Folder(ProjectTest):
         self.assertEqual(start.read_text(), f".html of {first.name}")
         images.delete(self.project, first)
         self.assertEqual({path.name for path in self.output.iterdir()}, {"kernel", images.SETUPS})
+
+    def test_an_image_that_you_unpacked(self):
+        """It has the same guide, so that stays as long as one of them is there."""
+        self.make("old-lite-arm64-2026-01-01.img.xz", 1, ".html", ".info")
+        packed = self.make("pi-lite-arm64-2026-01-02.img.xz", 2, ".html", ".info")
+        for ending in (".img", ".zip"):
+            unpacked = self.make(f"pi-lite-arm64-2026-01-02{ending}", 3)
+            shutil.copy(images.beside(packed, ".html"), self.output / images.START_HERE)
+            images.save_setups(self.project, {packed.name: "My Pi", unpacked.name: "My Pi"})
+            images.delete(self.project, unpacked)
+            self.assertEqual([(image["file"], image["guide"], image["setup"]) for image in images.describe(self.project)],
+                             [(packed.name, True, "My Pi"), ("old-lite-arm64-2026-01-01.img.xz", True, "")])
+            self.assertTrue(images.beside(packed, ".info").exists())
+            self.assertEqual((self.output / images.START_HERE).read_text(), f".html of {packed.name}")
+        images.delete(self.project, packed)
+        self.assertEqual((self.output / images.START_HERE).read_text(), ".html of old-lite-arm64-2026-01-01.img.xz")
+        self.assertEqual(list(self.output.glob("pi-*")), [])
+
+    def test_an_image_that_is_open_in_another_program(self):
+        """Windows doesn't let you delete it then."""
+        image = self.make("pi-lite-arm64-2026-01-02.img", 1, ".html")
+        images.save_setups(self.project, {image.name: "My Pi"})
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError), self.assertRaises(PermissionError):
+            images.delete(self.project, image)
+        self.assertEqual([(found["setup"], found["guide"]) for found in images.describe(self.project)], [("My Pi", True)])
 
     def test_a_guide_from_an_older_version_stays(self):
         self.make("a-lite-arm64-2026-01-02.img")

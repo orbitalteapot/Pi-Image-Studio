@@ -71,14 +71,18 @@ def describe(project: Path) -> list[dict]:
 
 
 def delete(project: Path, image: Path) -> None:
-    """With what belongs to it. START-HERE.html becomes the guide of the newest image that is left."""
+    """With what belongs to it, unless the same image is also there with another ending: you can unpack a .img.xz.
+    START-HERE.html becomes the guide of the newest image that is left."""
     start, guide = project / "output" / START_HERE, beside(image, ".html")
     was_newest = start.is_file() and guide.is_file() and start.read_bytes() == guide.read_bytes()
+    names = setups(project)  # Without the ones that are gone, so before that
     image.unlink()
+    if names.pop(image.name, None):
+        save_setups(project, names)
+    if any(beside(image, ending).exists() for ending in ENDINGS):
+        return
     guide.unlink(missing_ok=True)
     beside(image, ".info").unlink(missing_ok=True)
-    if image.name in (names := setups(project)):
-        save_setups(project, {name: setup for name, setup in names.items() if name != image.name})
     if was_newest:
         if newest := next((other for path in all_images(project) if (other := beside(path, ".html")).is_file()), None):
             shutil.copyfile(newest, start)

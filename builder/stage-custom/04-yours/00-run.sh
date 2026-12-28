@@ -27,15 +27,18 @@ fi
 
 if [ -f "${PREPARED_DIR}/config-lines" ]; then
 	cat "${PREPARED_DIR}/config-lines" >> "${CONFIG_TXT}"
+fi
+
+if [ -f "${PREPARED_DIR}/setup.sh" ]; then
+	log "Running your setup.sh"
+	run_in_image "${PREPARED_DIR}/setup.sh"
+fi
+
+if [ -f "${PREPARED_DIR}/config-lines" ]; then # Only now, because your setup.sh can add an overlay
 	OVERLAYS="${ROOTFS_DIR}/boot/firmware/overlays"
 	sed -nE 's/^dtoverlay=([^,:]+).*/\1/p' "${PREPARED_DIR}/config-lines" | while read -r NAME; do
 		# overlay_map has the ones with another name on some models
 		[ -f "${OVERLAYS}/${NAME}.dtbo" ] || grep -qsaF "${NAME}" "${OVERLAYS}/overlay_map.dtb" ||
 			log "Note: There is no overlay called ${NAME} in this image, so the Pi skips dtoverlay=${NAME}. Check the spelling in your extra lines for config.txt."
 	done
-fi
-
-if [ -f "${PREPARED_DIR}/setup.sh" ]; then
-	log "Running your setup.sh"
-	run_in_image "${PREPARED_DIR}/setup.sh"
 fi

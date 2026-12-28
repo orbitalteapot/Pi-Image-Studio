@@ -211,6 +211,7 @@ class SettingsTest(StudioTest):
         # What Chrome says in India, whatever language it speaks
         guess = self.json("GET", "/api/region?time_zone=Asia/Calcutta&country=US")
         self.assertEqual((guess["WPA_COUNTRY"], guess["TIMEZONE_DEFAULT"]), ("IN", "Asia/Kolkata"))
+        self.assertEqual(self.json("GET", "/api/start")["country_of_zone"]["America/Chicago"], "US")
         self.assertEqual(self.ask("GET", "/api/region?country=XX")[0], 404)
 
     def test_damaged_config_is_explained(self):
@@ -323,6 +324,24 @@ class BuildTest(StudioTest):
         self.json("POST", "/api/build", {})  # A new one can start right away
 
 
+    def test_the_result_stays_with_its_setup(self):
+        def state() -> str:
+            return self.json("GET", "/api/start")["build"]["state"]
+
+        self.start()
+        self.events(("done",))
+        self.json("POST", "/api/setups/open", {"name": "Shed", "new": True})
+        self.json("POST", "/api/setups/rename", {"name": "my pi", "to": "Kitchen"})
+        self.assertEqual(state(), "idle")
+        self.json("POST", "/api/setups/open", {"name": "My Pi", "new": True})
+        self.assertEqual(state(), "idle")
+        self.json("POST", "/api/setups/open", {"name": "Kitchen"})
+        self.assertEqual(state(), "done")
+        self.json("POST", "/api/setups/open", {"name": "Shed"})
+        self.json("POST", "/api/setups/delete", {"name": "Kitchen"})
+        self.json("POST", "/api/setups/open", {"name": "Kitchen", "new": True})
+        self.assertEqual(state(), "idle")
+
     def test_only_the_kernel(self):
         """For a Pi that already runs, so nobody has to choose a password for it."""
         self.json("POST", "/api/save", {"values": {"KERNEL": "custom"}}, status=422)
@@ -342,7 +361,7 @@ class BuildTest(StudioTest):
 
 class StoppedBuildTest(BuildTest):
     build = WAIT
-    test_events_from_the_start = test_needs_good_settings = None
+    test_events_from_the_start = test_needs_good_settings = test_the_result_stays_with_its_setup = None
 
     def test_stop(self):
         self.start()
@@ -364,7 +383,7 @@ class StoppedBuildTest(BuildTest):
 
 class CrashedBuildTest(BuildTest):
     build = CRASH
-    test_events_from_the_start = test_needs_good_settings = None
+    test_events_from_the_start = test_needs_good_settings = test_the_result_stays_with_its_setup = None
 
     def test_crash_is_a_failure(self):
         self.start()
@@ -523,7 +542,9 @@ class KernelTest(StudioTest):
             if (state := self.json("GET", "/api/kernel/state"))["steps"]:
                 break
             time.sleep(0.01)
-        self.assertEqual((state["state"], state["step"], state["info"]), ("opening", "Downloading", None))
+        self.assertEqual((state["state"], state["step"], state["info"], state["model"]), ("opening", "Downloading", None, ""))
+        self.assertEqual(self.json("POST", "/api/kernel/open", {"values": self.CUSTOM, "model": "2712"})["model"], "2712")
+        self.assertEqual(self.json("POST", "/api/kernel/open", {"values": self.CUSTOM})["model"], "2712")  # You came back to the page
         self.assertEqual(self.json("POST", "/api/kernel/close", {})["state"], "closed")
         self.server.studio.kernel.opener.join(5)
         self.assertEqual((self.engine.menus, self.json("GET", "/api/kernel/state")["state"]), ([], "closed"))
@@ -571,6 +592,11 @@ class KernelTest(StudioTest):
         self.assertTrue(self.json("GET", f"/api/kernel/page?menu={number}", status=409)["closed"])
         self.assertTrue(self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"}, status=409)["closed"])
         self.assertEqual(self.engine.read_options(self.project), {})
+
+    def test_another_version_of_the_system_can_have_other_models(self):
+        number = self.open()
+        self.json("POST", "/api/kernel/open", {"values": {**self.CUSTOM, "OS_VERSION": "bookworm"}})
+        self.assertNotEqual(self.state("open")["number"], number)
 
     def test_what_goes_wrong_is_explained(self):
         for problem, text in ((builder.BuildError("GitHub is away."), "GitHub is away."), (ValueError("odd"), "odd")):

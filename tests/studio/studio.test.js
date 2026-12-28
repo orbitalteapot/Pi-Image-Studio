@@ -46,6 +46,56 @@ test("from a starting point to a finished image", async (t) => {
   it.noErrors();
 });
 
+test("a finished image only explains what is in it", async (t) => {
+  const it = await open(t);
+  const { page } = it, wifi = page.locator(".todo li", { hasText: "pi-wifi.txt" }), update = page.locator(".todo li", { hasText: "pi-update" });
+  const build = async () => {
+    await page.locator("#go").click();
+    await it.heading("Your image is ready");
+    await page.locator(".todo li").first().waitFor();
+  };
+  await it.logIn();
+  await it.showAdvanced();
+  await page.locator("#field-HOTSPOT_NAME").fill("Caravan");
+  await page.locator("#field-HOTSPOT_PASSWORD").fill("hunter22");
+  await build();
+  assert.deepEqual([await wifi.count(), await update.count()], [0, 1]);
+
+  // A TV that nobody can log in on
+  await page.getByRole("link", { name: "Back to the settings" }).click();
+  await page.locator("#field-HOTSPOT_NAME").fill("");
+  await page.locator(".preset", { hasText: /TV|media/i }).first().click();
+  await it.row("ENABLE_SSH").getByRole("switch").uncheck();
+  await build();
+  assert.deepEqual([await wifi.count(), await update.count()], [1, 0]);
+  it.noErrors();
+});
+
+test("another country takes its time zone along", async (t) => {
+  const it = await open(t, { zone: "America/Chicago" });
+  const { page } = it, country = page.locator("#field-WPA_COUNTRY"), zone = page.locator("#field-TIMEZONE_DEFAULT");
+  const choose = async (field, text) => {
+    await field.fill(text);
+    await page.getByRole("option").first().click();
+  };
+  assert.equal(await zone.inputValue(), "America/Chicago");
+  await it.logIn();
+  await it.button("Save").click();
+  await it.says("Saved");
+  await page.reload();
+  await page.locator("#settings").waitFor();
+  await choose(country, "Norway");
+  await it.says("The time zone");
+  assert.equal(await zone.inputValue(), "Europe/Oslo");
+
+  // What you did choose yourself stays, and so does another zone of the new country
+  await choose(zone, "Los Angeles");
+  await choose(country, "United States");
+  await it.says(/^(?!.*time zone).*keyboard/);
+  assert.equal(await zone.inputValue(), "America/Los Angeles");
+  it.noErrors();
+});
+
 test("stop a build and start it again", async (t) => {
   const it = await open(t);
   await it.logIn();
@@ -186,7 +236,7 @@ test("the options of your own kernel", async (t) => {
   await dock.getByRole("link", { name: "Done" }).click();
   await page.getByText("You changed 2 options").waitFor();
   const timer = page.getByRole("switch", { name: "Faster timer" });
-  assert.ok(await timer.isChecked());
+  await page.getByRole("switch", { name: "Faster timer", checked: true }).waitFor(); // Asked again when you come back
   await timer.uncheck();
   await page.getByText("You changed 1 option").waitFor();
   it.noErrors();
@@ -220,6 +270,19 @@ test("the options when something else happens", async (t) => {
   await it.heading("Device Drivers");
   await page.locator(".index a", { hasText: "File systems" }).click();
 
+  // What is for another version or model isn't lost when you undo something
+  await page.evaluate(async () => {
+    const { number } = await (await fetch("api/kernel/state")).json();
+    await fetch("api/kernel/undo", { method: "POST", headers: { "X-Pi-Image": "1" }, body: JSON.stringify({ menu: number, text: "CONFIG_LATER=y\n" }) });
+  });
+  await option("BTRFS_FS").getByRole("radio", { name: "Off" }).click();
+  await it.says("Also changed, because they belong together");
+  await page.locator("#toast").getByRole("button", { name: "Undo" }).click();
+  await page.locator(".kernel .dock").getByText("1 option changed").waitFor();
+  await page.locator(".changes li", { hasText: "LATER" }).getByText("Not in this version").waitFor();
+  await it.button("Forget LATER").click();
+  await dock.getByText("Nothing changed yet").waitFor();
+
   // Undo is only for the last change
   await option("BTRFS_FS").getByRole("radio", { name: "Off" }).click();
   await it.says("Also changed, because they belong together");
@@ -249,6 +312,85 @@ test("the options when something else happens", async (t) => {
   it.noErrors();
 });
 
+test("leaving the options while they load", async (t) => {
+  const it = await open(t);
+  const { page } = it, option = optionIn(page), model = page.getByLabel("Show the options for"), toast = page.locator("#toast.shown");
+  const isAt = async (hash, id) => {
+    await page.waitForTimeout(400); // Longer than an answer takes
+    assert.deepEqual(await page.evaluate(() => [location.hash, document.title]), [hash, "Pi Image Studio"]);
+    assert.ok(await page.locator(id).isVisible());
+  };
+  await it.choose("KERNEL", /^Build your own/);
+  await page.getByRole("link", { name: "Open all kernel options" }).click();
+  await it.heading("Kernel options");
+  await page.locator(".index a", { hasText: "Kernel Features" }).click();
+  await it.heading("Kernel Features");
+  await page.route(/api\/kernel\/page/, async (route) => {
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
+    await route.continue().catch(() => {}); // The page may not wait for it
+  });
+  // Leaving the field saves the number, and the page is asked for again
+  await option("NR_CPUS").getByRole("textbox").fill("8");
+  await page.locator(".kernel .dock").getByRole("link", { name: "Done" }).click();
+  await isAt("#settings", "#settings");
+  await page.goBack();
+  await it.heading("Kernel Features");
+  await page.locator(".index a", { hasText: "File systems" }).click();
+  await page.locator(".kernel .dock").getByRole("link", { name: "Done" }).click();
+  await isAt("#settings", "#settings");
+  // The same when the menu has another number now, or isn't there any more
+  const leave = async () => {
+    await page.locator(".kernel .dock").getByRole("link", { name: "Done" }).click();
+    await isAt("#settings", "#settings");
+  };
+  for (const index of [1, 0]) {
+    await page.goBack();
+    await it.heading("File systems");
+    await model.selectOption({ index });
+    await page.locator("#kernel-steps li").first().waitFor();
+    await leave();
+  }
+  await page.goto(`${it.address}#kernel/999999`);
+  await leave();
+  assert.equal(await toast.count(), 0);
+  await page.unroute(/api\/kernel\/page/);
+
+  // Another change ends the offer to undo the one before, also a switch in the settings and another model
+  const turnOff = async () => {
+    await page.goto(`${it.address}#kernel/search/btrfs`);
+    await option("BTRFS_FS").getByRole("radio", { name: "Built in" }).click();
+    await option("BTRFS_FS").getByRole("radio", { name: "Off" }).click();
+    await it.says("Also changed, because they belong together");
+  };
+  await turnOff();
+  await page.locator(".kernel .dock").getByRole("link", { name: "Done" }).click();
+  await page.getByRole("switch", { name: "Faster timer" }).check();
+  assert.equal(await toast.count(), 0);
+  await turnOff();
+  await model.selectOption({ label: "Pi 5" });
+  assert.equal(await toast.count(), 0);
+
+  // You came back while it was opening
+  await page.locator("#kernel-steps li").first().waitFor();
+  await page.getByRole("link", { name: "Back to the settings" }).click();
+  await page.getByRole("link", { name: "Show progress" }).click();
+  await page.locator("#kernel-steps li").first().waitFor();
+  await it.elsewhere("api/kernel/close", {});
+  await it.button("Open them again").click();
+  await model.waitFor();
+  assert.equal(await model.inputValue(), "2712");
+
+  // Something went wrong in Studio
+  await page.route(/api\/kernel\/page/, (route) => route.fulfill({ status: 422, json: { error: "Something went wrong" } }));
+  await page.locator(".index a", { hasText: "File systems" }).click();
+  await it.button("Open the options again").click();
+  await page.unroute(/api\/kernel\/page/);
+  await page.locator("#kernel-steps li").first().waitFor();
+  await it.heading("Kernel options");
+  assert.equal(await model.inputValue(), "2712");
+  it.noErrors();
+});
+
 test("the versions of the kernel come when there is internet again", async (t) => {
   const it = await open(t);
   const { page } = it;
@@ -261,11 +403,27 @@ test("the versions of the kernel come when there is internet again", async (t) =
   await page.locator("#field-KERNEL_VERSION option", { hasText: "6.18, recommended" }).waitFor({ state: "attached" });
   await it.row("KERNEL_MODELS").getByLabel("Pi 5").waitFor();
   assert.equal(await page.getByText("Couldn't reach github.com").count(), 0);
-  // The older pi-gen can have other models
+
+  // An older pi-gen can have other models
+  await it.showAdvanced();
   const asked = page.waitForRequest(/kernel\/models\?.*pigen=tested/);
-  await page.evaluate(() => { for (const part of document.querySelectorAll("#sections details")) part.open = true; });
   await it.choose("PIGEN_VERSION", /^Tested/);
   await asked;
+  await it.choose("PIGEN_VERSION", /^Newest/);
+
+  // So can an older version of Raspberry Pi OS
+  await it.choose("OS_VERSION", "bookworm");
+  await it.row("KERNEL_MODELS").getByLabel("Pi 5").waitFor({ state: "detached" });
+
+  // Without going to another window it is enough to change a setting a bit later
+  await page.clock.install();
+  online = false;
+  await it.choose("OS_VERSION", /^Newest/);
+  await it.row("KERNEL_MODELS").getByText("Couldn't reach github.com").waitFor();
+  online = true;
+  await page.clock.fastForward(6000);
+  await page.getByLabel("Name on the network", { exact: true }).fill("workshop");
+  await it.row("KERNEL_MODELS").getByLabel("Pi 5").waitFor();
   it.noErrors();
 });
 
@@ -298,7 +456,7 @@ for (const dark of [false, true]) {
     await it.logIn();
     await it.choose("IMAGE_TYPE", /^Desktop(?! \+)/);
     await it.choose("KERNEL", /^Build your own/);
-    await page.evaluate(() => { for (const part of document.querySelectorAll("#sections details")) part.open = true; });
+    await it.showAdvanced();
     await fits("settings");
     await page.getByRole("link", { name: "Open all kernel options" }).click();
     await it.heading("Kernel options");

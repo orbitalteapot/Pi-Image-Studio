@@ -48,7 +48,6 @@ let present = {}; // Which pictures of your own there are
 let lastPreset = null;
 const drawn = {}; // The last colours and text that can be drawn, for while you are typing
 const settings = new Map(); // Name -> {setting, group, row, control}
-let guessed = {}; // The region that Studio chose for a new config.env
 const touched = new Set(); // Problems are only shown for fields you have used
 const refreshers = []; // Run after every change
 
@@ -85,8 +84,9 @@ async function matchRegion(before, country) {
   try {
     const [old, now] = await Promise.all([api(`api/region?country=${matching}`).catch(() => ({})), api(`api/region?country=${country}`)]);
     if (values.WPA_COUNTRY !== country) return;
-    const different = Object.keys(REGION).filter((name) => values[name] !== now[name]);
-    const free = different.filter((name) => [old[name], guessed[name]].includes(values[name])), yours = different.filter((name) => !free.includes(name));
+    const zoneOf = data.country_of_zone[values.TIMEZONE_DEFAULT]; // A country can have more than one zone
+    const different = Object.keys(REGION).filter((name) => values[name] !== now[name] && (name !== "TIMEZONE_DEFAULT" || zoneOf !== country));
+    const free = different.filter((name) => values[name] === old[name] || (name === "TIMEZONE_DEFAULT" && zoneOf === matching)), yours = different.filter((name) => !free.includes(name));
     const kept = yours.length ? `You chose the ${listed(yours)} yourself, so ${yours.length > 1 ? "they stay" : "it stays"}.` : "";
     if (free.length) applyWithUndo(Object.fromEntries(free.map((name) => [name, now[name]])), `The ${listed(free)} now ${free.length > 1 ? "match" : "matches"} the country. ${kept}`);
     else if (kept) toast(kept);
@@ -570,7 +570,7 @@ async function open() {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const guess = await api(`api/region?${new URLSearchParams({ time_zone: zone, country: new Intl.Locale(navigator.language).region ?? "" })}`).catch(() => null);
     if (guess) {
-      Object.assign(values, guessed = guess);
+      Object.assign(values, guess);
       saved = JSON.stringify(values);
       const country = data.countries.find(({ code }) => code === guess.WPA_COUNTRY).name;
       $("lead-region").textContent = `Set for ${country}, because that's where your computer seems to be`;
