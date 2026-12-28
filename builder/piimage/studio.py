@@ -965,6 +965,8 @@ class Handler(BaseHTTPRequestHandler):
             # The rest of the request may not have been read, so don't use this connection again
             self.close_connection = True
             self.send(refused.status, "application/json", json.dumps(refused.body).encode())
+            if refused.status == 413:
+                self.skip_the_rest()
         except (ConnectionError, TimeoutError):
             self.close_connection = True
         except OSError as error:
@@ -1054,6 +1056,15 @@ class Handler(BaseHTTPRequestHandler):
         if len(data) < int(length):
             raise ConnectionError("The browser stopped halfway")
         return data
+
+    def skip_the_rest(self) -> None:
+        """Closing the connection while the browser still sends would take our answer away from it."""
+        end = time.monotonic() + 10
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(2)
+            while self.rfile.read1(65536) and time.monotonic() < end:
+                pass
 
     def still_there(self) -> bool:
         """False when the browser closed the connection while its picture was waiting."""

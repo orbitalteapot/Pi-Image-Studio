@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import stat
 import sys
 import threading
@@ -109,6 +110,17 @@ class SecurityTest(StudioTest):
         self.assertEqual(self.ask("POST", "/api/upload/logo", b"x", Content_Length=str(26 * 1024 * 1024))[0], 413)
         self.assertEqual(self.ask("POST", "/api/check", b"x" * (studio.MAX_JSON + 1))[0], 413)
         self.assertEqual(self.ask("POST", "/api/check", b"x", Content_Length="-1")[0], 411)
+
+    def test_answer_to_a_large_file_arrives(self):
+        """Also when the browser is still sending it."""
+        for _ in range(20):
+            connection = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=30)
+            with connection, connection.makefile("rb") as answer:
+                connection.sendall(f"POST /api/check HTTP/1.1\r\nHost: {self.host}\r\nX-Pi-Image: 1\r\nContent-Length: {studio.MAX_JSON * 8}\r\n\r\n".encode())
+                self.assertIn(b" 413 ", answer.readline())
+                for _ in range(8):
+                    connection.sendall(b"x" * studio.MAX_JSON)
+                self.assertIn(b"too large", answer.read())
 
     def test_strange_requests(self):
         for body in (b"{", b"[]", b'"x"', b'{"values": []}', b'{"values": {"PATH": "x"}}', b'{"values": {"ARCH": 1}}', b'{"values": {"ARCH": null}}',

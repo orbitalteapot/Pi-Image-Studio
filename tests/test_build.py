@@ -346,6 +346,10 @@ class Building(ProjectTest):
         self.assertTrue((scripts / "trixie").samefile(scripts / "sid"))
         self.assertEqual(run.call_args.args[0][-2:], ["new-package", "other-tool"])
         self.assertEqual(run.call_args.kwargs["env"]["http_proxy"], "http://cache:3142")
+        # Someone can stop it halfway, and then dpkg wants to be repaired first
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], ["dpkg", "apt-get", "apt-get"] * 2)
+        self.assertEqual(run.call_args_list[0].args[0], ["dpkg", "--configure", "-a"])
+        self.assertIn("--fix-broken", run.call_args.args[0])
 
     def test_our_own_stage_can_tell_something(self):
         self.pigen_does('echo "[12:00:00] Note: The dock is gone."')
@@ -434,10 +438,29 @@ class Stage(ProjectTest):
     def read(self, name: str) -> str:
         return (self.image / name).read_text()
 
+    def programs(self, *names: str) -> str:
+        """A PATH with only these stand-ins, and what the scripts need themselves."""
+        folder = self.temporary / f"bin-{len(names)}"
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_text("")
+            (folder / name).chmod(0o755)
+        for name in ("bash", "cat", "chmod", "cp", "date", "dirname", "grep", "mkdir", "rm", "sed"):
+            (folder / name).symlink_to(shutil.which(name))
+        return str(folder)
+
+    def test_screen_needs_programs_of_the_desktop(self):
+        note = "Turning the screen, and turning it off after a while, may not work"
+        for programs, expected in ((("labwc", "kanshi", "swayidle", "wlopm"), False), (("labwc", "kanshi", "swayidle"), True)):
+            with self.subTest(programs):
+                said = self.run_script("02-features/02-run.sh", HAS_DESKTOP="1", SCREEN_ROTATION="90", BLANK_MINUTES="0", PATH=self.programs(*programs))
+                self.assertEqual(note in said, expected)
+                for folder in (self.temporary / "stage-custom", self.image):
+                    shutil.rmtree(folder)
+
     def test_screen_of_a_desktop_that_keeps_its_look(self):
         said = self.run_script("02-features/02-run.sh", HAS_DESKTOP="1", SCREEN_ROTATION="90", BLANK_MINUTES="010")
         self.assertIn("so the desktop keeps Raspberry Pi's own look", said)
-        self.assertIn("Turning the screen, and turning it off after a while, may not work", said)  # None of its programs are here
         for place in ("home/kari/.config/kanshi/config", "etc/xdg/labwc-greeter/config.kanshi"):
             self.assertEqual(self.read(place).count('output "*" transform 270'), 3)
         for place in ("home/kari/.config/labwc/autostart", "etc/xdg/labwc-greeter/autostart"):
@@ -522,6 +545,13 @@ class Workflows(unittest.TestCase):
             tell = path.read_text().partition("\n  tell:\n")[2]
             if jobs := re.search(r"needs: \[(.*)\]", tell):
                 self.assertRegex(tell, rf"title: .*needs\.({jobs[1].replace(', ', '|')})\.result", path.name)
+
+
+    def test_only_the_same_kind_of_run_is_cancelled(self):
+        """A weekly check or a merged pull request shouldn't end hours of building that someone started."""
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            if "cancel-in-progress: true" in (text := path.read_text()):
+                self.assertRegex(text, r"\n  group: .*\$\{\{ github\.event_name \}\}", path.name)
 
 
 class Compose(unittest.TestCase):

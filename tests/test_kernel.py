@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -158,8 +159,27 @@ class Models(KernelTest):
         older.parent.mkdir(parents=True)
         older.write_text("linux-image-rpi-v6\nlinux-image-rpi-v7\nlinux-image-rpi-v7l\nlinux-image-rpi-v8\n")
         (self.work / "pi-gen/bookworm-armhf/.complete").touch()
+        (self.work / "pi-gen/bookworm-armhf/build.sh").write_text('export RELEASE=${RELEASE:-bookworm}\n')
         self.assertIn({"key": "v7l", "label": "Pi 4 in 32-bit mode"}, kernel.models("armhf", "bookworm"))
         self.assertEqual(kernel.targets("armhf", "bookworm")[2].options, ("arm", "bcm2711"))
+
+    def test_come_from_the_pi_gen_of_the_image(self):
+        """Raspberry Pi's newest one can have another version of Raspberry Pi OS already, with other kernels."""
+        for folder, release, last in ((self.work / "pi-gen/arm64", "forky", "2812"), (self.temporary / "pi-gen/arm64", "trixie", "2712")):
+            packages = folder / "stage0/02-firmware/01-packages"
+            packages.parent.mkdir(parents=True)
+            packages.write_text(f"linux-image-rpi-v8\nlinux-image-rpi-{last}\n")
+            (folder / "build.sh").write_text(f"export RELEASE=${{RELEASE:-{release}}}\n")
+            (folder / ".complete").touch()
+        for changed, last in (({}, "2812"), ({"OS_VERSION": "forky"}, "2812"), ({"OS_VERSION": "trixie"}, "2712"), ({"PIGEN_VERSION": "tested"}, "2712")):
+            with self.subTest(changed):
+                self.assertEqual([target.key for target in kernel.chosen_targets(values(**changed))], ["v8", last])
+                pigen, _ = self.choose(**changed)
+                self.assertIn(last, (pigen / "stage0/02-firmware/01-packages").read_text())
+
+    def choose(self, **changed: str) -> tuple[Path, str]:
+        with mock.patch.object(build, "git", side_effect=OSError):
+            return build.choose_pigen(values(**changed), self.events.append)
 
     def test_chosen(self):
         self.assertEqual([target.folder for target in kernel.chosen_targets(values(ARCH="armhf", KERNEL_MODELS="v8 v6"))], ["armhf-v6", "armhf-v8"])
@@ -533,7 +553,8 @@ class Building(KernelTest):
             (pigen / f"stage{number}").mkdir(parents=True)
         (pigen / "build.sh").write_text(PIGEN)
         (pigen / "build.sh").chmod(0o755)
-        for name, value in (("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext), ("prepare", lambda values, project, out: out.mkdir())):
+        for name, value in (("make_ready", mock.Mock()), ("PREPARED", self.temporary / "prepared"), ("emulation", nullcontext),
+                            ("prepare", lambda values, project, out: out.mkdir())):
             self.replace(build, name, value)
         for name, value in (("find_commit", lambda *_: ("rpi-6.18.y", self.commit, True)), ("get_tools", lambda *_: None), ("get_source", lambda *_: None)):
             self.replace(kernel, name, value)
@@ -600,6 +621,19 @@ class Building(KernelTest):
         self.assertNotIn("kernel-source", self.of("step"))
         self.assertEqual(self.build(KERNEL_MODELS="2712"), ["2712"])  # You asked for it. Tree.defaults says that it isn't possible
 
+    def test_trying_a_version_that_is_too_old_costs_nothing(self):
+        self.build()
+        self.commit, makefile = "b" * 40, self.work / "kernel/linux/Makefile"
+        kernel.save(kernel.options_file("arm64", "bcm2711"), "")  # And none for the Pi 5
+        now = makefile.read_text()
+        makefile.write_text("VERSION = 5\nPATCHLEVEL = 4\nSUBLEVEL = 83\n")
+        with self.assertRaisesRegex(KernelError, "too old"):
+            self.build()
+        self.commit = "a" * 40
+        makefile.write_text(now)
+        kernel.save(kernel.options_file("arm64", "bcm2712"), "")
+        self.assertEqual(self.build(), [])
+
     def test_overlays_are_shared(self):
         self.build(KERNEL_MODELS="2712")
         self.assertEqual(self.of("note"), [])
@@ -608,6 +642,10 @@ class Building(KernelTest):
         self.assertRegex(self.of("note")[0], "^Raspberry Pi's kernel stays for Pi 3, 4 and Zero 2 W, but with the overlays of your own kernel")
         self.build()
         self.assertEqual(self.of("note"), [])
+        (self.project / "customize/kernel/1.patch").unlink()
+        self.replace(build, "choose_pigen", lambda *_: (self.temporary / "pi-gen/arm64", "x"))
+        self.build(KERNEL_MODELS="2712", OS_VERSION="bookworm")  # Its own kernel is older than the recommended one
+        self.assertEqual(len(self.of("note")), 1)
 
     def test_kernel_of_raspberry_pi(self):
         self.assertEqual(self.build(KERNEL="standard"), [])
@@ -683,26 +721,39 @@ class Package(KernelTest):
             text = (out / script).read_text()
             self.assertEqual((text.count("\nexit 0"), text.count("echo first"), text.startswith("#!/bin/sh\n")), (1, 1, True))
             self.assertIn("vmlinuz-*-rpi-v8", text)
+            self.assertIn("ischroot || ", text)  # Also when the last kernel of your own is removed
             subprocess.run(["sh", "-n", out / script], check=True)
         self.assertEqual((out / "md5sums").read_text().count("\n"), 1)
         self.assertEqual((out / "triggers").read_text(), "interest-noawait /boot\ninterest-noawait /usr/lib/raspi-firmware\n")
         self.triggered(out / "postinst")
 
     def triggered(self, postinst: Path) -> None:
-        """Another kernel or new firmware was installed."""
+        """Another kernel or new firmware was installed. The overlays that are put back last stay."""
         boot, programs = self.temporary / "boot", self.temporary / "bin"
         boot.mkdir()
         programs.mkdir()
-        for name, text in (("dpkg-query", "printf '%s\\n' '6.18.70-3 linux-image-6.18.70-studio-rpi-2712' '6.18.70-20 linux-image-6.18.70-studio-rpi-v8' '6.18.70-1 linux-image-gone-studio-rpi-v8'"),
-                           ("run-parts", 'echo "$DEB_MAINT_PARAMS" "$@"')):
+        for name, text in (("uname", 'echo "$RUNNING"'), ("ischroot", '[ "$RUNNING" = image ]'), ("run-parts", 'echo "$DEB_MAINT_PARAMS" "$@"')):
             (programs / name).write_text(f"#!/bin/sh\n{text}\n")
             (programs / name).chmod(0o755)
-        for name in ("2712", "v8"):
-            (boot / f"vmlinuz-6.18.70-studio-rpi-{name}").touch()
+        mine, theirs = ["7.4.0-studio-rpi-v8", "6.18.70-studio-rpi-2712"], ["6.18.65+rpt-rpi-v8", "6.18.65+rpt-rpi-2712"]
+        for version in (*mine, theirs[1]):
+            (boot / f"vmlinuz-{version}").touch()
         postinst.write_text(postinst.read_text().replace("/boot/", f"{boot}/"))
-        found = subprocess.run(["sh", postinst, "triggered", "/boot"], env={"PATH": f"{programs}:{os.environ['PATH']}"}, check=True, capture_output=True, text=True).stdout
-        self.assertEqual(found, "".join(f"configure --regex=raspi-firmware --arg=6.18.70-studio-rpi-{name} --arg={boot}/vmlinuz-6.18.70-studio-rpi-{name} /etc/kernel/postinst.d\n"
-                                        for name in ("2712", "v8")))
+        for running, last in (("6.18.70-studio-rpi-2712", "6.18.70-studio-rpi-2712"), ("7.4.0-studio-rpi-v8", "7.4.0-studio-rpi-v8"), ("6.18.65+rpt-rpi-v8", "6.18.65+rpt-rpi-v8")):
+            if running == theirs[0]:  # On a Pi 4, somebody went back to Raspberry Pi's kernel
+                (boot / f"vmlinuz-{mine.pop(0)}").unlink()
+                (boot / f"vmlinuz-{running}").touch()
+            with self.subTest(running):
+                found = self.put_back(postinst, programs, boot, running)
+                self.assertEqual((set(mine) - set(found), found[-1]), (set(), last))
+        for running in ("image", "6.18.70-v8+"):  # While an image is made, or with a kernel that isn't from a package
+            self.assertEqual(self.put_back(postinst, programs, boot, running), mine)
+
+    def put_back(self, postinst: Path, programs: Path, boot: Path, running: str) -> list[str]:
+        found = subprocess.run(["sh", postinst, "triggered", "/boot"], env={"PATH": f"{programs}:{os.environ['PATH']}", "RUNNING": running}, check=True, capture_output=True, text=True).stdout
+        versions = re.findall(r"--arg=([^/ ]+) --arg=", found)
+        self.assertEqual(found, "".join(f"configure --regex=raspi-firmware --arg={version} --arg={boot}/vmlinuz-{version} /etc/kernel/postinst.d\n" for version in versions))
+        return versions
 
     def test_device_trees(self):
         """Each Pi gets those of the kernel that it starts with, also a Pi that nobody knows yet."""

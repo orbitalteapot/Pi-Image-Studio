@@ -40,6 +40,11 @@ DEBOOTSTRAP = Path("/usr/share/debootstrap/scripts")
 KEYS = Path("/usr/share/keyrings")
 BINFMT = Path("/proc/sys/fs/binfmt_misc")
 WEEK = 7 * 24 * 3600
+# To install programs in this container. It can be stopped at any moment. So files are safe on the disk before dpkg says
+# so, and without a pty dpkg stops together with apt. After REPAIR, apt does the rest of what was stopped the last time.
+REPAIR = ["dpkg", "--configure", "-a"]
+APT = ["apt-get", "-o", "Acquire::Retries=3", "-o", "Dpkg::Options::=--no-force-unsafe-io", "-o", "Dpkg::Use-Pty=0"]
+INSTALL = ["install", "--yes", "--no-install-recommends", "--fix-broken"]
 
 Emit = Callable[[dict], None]
 
@@ -305,9 +310,9 @@ def make_ready(pigen: Path, proxy: str) -> None:
         else:
             missing.append(package or tool)
     if missing:  # When this doesn't work, pi-gen says what is wrong
-        environment = os.environ | ({"http_proxy": proxy} if proxy else {})
-        for command in (["update"], ["install", "--yes", "--no-install-recommends", *missing]):
-            subprocess.run(["apt-get", "-q", *command], env=environment, capture_output=True)
+        environment = os.environ | {"DEBIAN_FRONTEND": "noninteractive"} | ({"http_proxy": proxy} if proxy else {})
+        for command in (REPAIR, [*APT, "update"], [*APT, *INSTALL, *missing]):
+            subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, capture_output=True)
     script = DEBOOTSTRAP / release
     if DEBOOTSTRAP.exists() and not script.exists():
         script.symlink_to("sid")
