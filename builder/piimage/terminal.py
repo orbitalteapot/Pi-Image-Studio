@@ -17,6 +17,7 @@ except ImportError:
     pass
 
 from .apps import APPS, PRESETS, with_docker
+from .kernel import patches, read_options
 from .prepare import make_splash, own_apps, package_list
 from .settings import SETTINGS, Values, country_names, keyboards, locales, problem_with, region_defaults, split_list, time_zones
 from .setups import all_names, in_use
@@ -280,6 +281,10 @@ def show_summary(values: Values, project: Path) -> None:
         lines.insert(0, ("Setup", in_use(project)))
     if packages := package_list(project / "customize/packages.txt"):
         lines.append(("Your packages", " ".join(packages)))
+    if values["KERNEL"] == "custom":
+        for label, found in (("Kernel options", read_options(project)), ("Kernel patches", patches(project))):
+            if found:
+                lines.append((label, f"{len(found)} of your own"))
     if own := own_apps(project):
         lines.append(("Your containers", ", ".join(app.name for app in own)))
     width = max(len(label) for label, _ in lines)
@@ -308,6 +313,17 @@ def show_done(values: Values, event: dict) -> None:
     print("\nYour passwords aren't in the image, so you can share it. Send START-HERE.html along,\n"
           "because it has the steps for whoever uses it. What is in your customize folder is in the image too."
           if share else "\nThe image has your passwords in it, so don't share it.")
+
+
+def show_kernel(event: dict) -> None:
+    """event is the last one, when only the kernel was built."""
+    many = len(event["kernel"]) > 1
+    print(f"\n{green(bold('Your kernel is ready!'))} {'The packages are' if many else 'The package is'} in {bold('output/kernel')}:\n")
+    for name in event["kernel"]:
+        print(f"  {name}")
+    print("\nThe next image you build gets it, if you chose to build your own kernel. To put it on a Pi that you")
+    print(f"already have: copy {'the one for your model' if many else 'it'} to the Pi, and run this there, in the same folder:\n")
+    print(f"  {bold('sudo apt install ./linux-image-*.deb && sudo reboot')}\n")
 
 
 # ---- Progress ----
@@ -371,7 +387,8 @@ class Progress:
         if event["reused"]:
             self.say("Using the system from your last build, so this will be quicker.")
         total = sum(step["seconds"] for step in self.steps)
-        self.say(f"This takes about {duration(total)}. Feel free to do something else.\n")
+        if total:
+            self.say(f"This takes about {duration(total)}. Feel free to do something else.\n")
 
     def step(self, event: dict) -> None:
         self.erase()
