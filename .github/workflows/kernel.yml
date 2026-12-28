@@ -78,4 +78,4 @@ jobs:
       - uses: ./.github/actions/tell
         with:
           title: The kernel menu doesn't work with every version
-          text: The weekly check opened the menu of the kernel that Raspberry Pi uses now, and of the newest one there is. At least one of them didn't work. The next try is in a week.
+          text: The weekly check opened the menu of the kernel that Raspberry Pi uses now, and of the newest one there is. That failed, probably because one of them needs a change here. The log says which. The next try is in a week.

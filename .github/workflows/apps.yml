@@ -74,4 +74,4 @@ jobs:
       - uses: ./.github/actions/tell
         with:
           title: Some apps don't work any more
-          text: The monthly check downloaded all Docker apps and started them. At least one of them didn't work. The log says which. The next try is in a month.
+          text: The monthly check downloaded all Docker apps and started them. That failed, probably because one of them doesn't work any more. The log says which. The next try is in a month.

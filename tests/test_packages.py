@@ -14,7 +14,7 @@ SOURCES = {
 Types: deb
 URIs: http://deb.debian.org/debian/
 Suites: RELEASE RELEASE-updates
-Components: main contrib
+Components: main contrib non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
 
 Types: deb
@@ -33,6 +33,7 @@ LISTS = {
     "archive.raspberrypi.com/debian/dists/forky/main/binary-arm64/Packages.gz": "Package: rpi-swap\nProvides: dphys-swapfile, swap-tool (= 1.2)\nDepends: ack\n",
     "deb.debian.org/debian/dists/forky/main/binary-arm64/Packages.xz": "Package: vim\nDescription: editor\n Package: not-a-name\n",
     "deb.debian.org/debian/dists/forky/contrib/binary-arm64/Packages.xz": "Package: libretro-snes9x\n",
+    "deb.debian.org/debian/dists/forky/non-free-firmware/binary-arm64/Packages.xz": "Package: firmware-zd1211\n",
     "deb.debian.org/debian-security/dists/forky-security/main/binary-arm64/Packages.gz": "Package: new-one\n",
 }
 EVERYTHING = {name for app in packages.APPS.values() for name in app.packages} | {name for _, names in packages.FEATURES for name in names.split()} | {packages.DESKTOP}
@@ -64,7 +65,7 @@ class Packages(ProjectTest):
         pigen, opener = self.pigen(SOURCES), mock.Mock(open=mock.Mock(side_effect=answer))
         with mock.patch.object(packages.urllib.request, "build_opener", return_value=opener):
             found = packages.available(pigen, "forky", "arm64", "", self.temporary)
-            self.assertEqual(found, {"rpi-swap", "dphys-swapfile", "swap-tool", "vim", "libretro-snes9x", "new-one"})
+            self.assertEqual(found, {"rpi-swap", "dphys-swapfile", "swap-tool", "vim", "libretro-snes9x", "firmware-zd1211", "new-one"})
             asked = opener.open.call_count
             self.assertEqual(packages.available(pigen, "forky", "arm64", "", self.temporary), found)
             self.assertEqual(opener.open.call_count, asked)  # Not again on the same day
@@ -111,6 +112,9 @@ class Packages(ProjectTest):
         self.assertEqual(self.fit("fastfetch", APPS="terminal"), ["Raspberry Pi OS forky doesn't have fastfetch, so Better terminal comes without that."])
         self.assertIn("btop", self.lean())
         self.assertNotIn("fastfetch", self.lean())
+        (note,) = self.fit("wlr-randr", "curl", KIOSK_URL="https://x.org")
+        self.assertIn("doesn't have wlr-randr, curl, which one of your settings uses", note)
+        self.assertNotIn("curl", self.lean())
 
     def test_part_of_another_package(self):
         self.assertEqual(self.fit("docker-cli", APPS="docker"), [])
@@ -120,6 +124,8 @@ class Packages(ProjectTest):
         for without, changed, message in (
             ("scratch3", {"APPS": "scratch", "IMAGE_TYPE": "desktop"}, "Scratch isn't available for Raspberry Pi OS forky"),
             ("cage", {"KIOSK_URL": "https://x.org"}, "the package cage"),
+            ("chromium", {"KIOSK_URL": "https://x.org"}, "the package chromium"),
+            ("docker-compose", {"APPS": "pihole"}, "Docker isn't available for Raspberry Pi OS forky"),
         ):
             with self.subTest(message), self.assertRaisesRegex(packages.Missing, message):
                 self.fit(without, **changed)

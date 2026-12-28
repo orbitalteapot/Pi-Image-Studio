@@ -167,32 +167,3 @@ case "$WALLPAPER" in
 		;;
 	default) ini $GREETER greeter wallpaper /usr/share/rpd-wallpaper/$LOGIN_PICTURE.png ;;
 esac
-
-# ---- Screen: turn it off after a while, or turn it around ----
-
-MINUTES=$((10#$BLANK_MINUTES)) # Without 10#, bash counts 010 as 8
-if [ "$MINUTES" -gt 0 ]; then
-	# Raspberry Pi's own settings look for exactly this line
-	LINE="swayidle -w timeout $((MINUTES * 60)) 'wlopm --off \\*' resume 'wlopm --on \\*' &"
-	mkdir -p $SKEL/.config/labwc
-	echo "$LINE" >> $SKEL/.config/labwc/autostart
-	echo "$LINE" >> /etc/xdg/labwc-greeter/autostart
-fi
-if [ "$SCREEN_ROTATION" != 0 ]; then
-	# Wayland counts the other way around. One profile for one screen, and one for two.
-	OUTPUT="	output \"*\" transform $((360 - SCREEN_ROTATION))"
-	mkdir -p $SKEL/.config/kanshi
-	printf 'profile {\n%s\n}\nprofile {\n%s\n%s\n}\n' "$OUTPUT" "$OUTPUT" "$OUTPUT" |
-		tee $SKEL/.config/kanshi/config > /etc/xdg/labwc-greeter/config.kanshi
-	# Touch only turns with a screen it belongs to. The official touchscreens are in these files
-	# already. This is for every other one, on the first HDMI port.
-	sed -i 's|^</openbox_config>|  <touch mapToOutput="HDMI-A-1" mouseEmulation="yes" />\n&|' /etc/xdg/labwc/rc.xml /etc/xdg/labwc-greeter/rc.xml
-fi
-
-# ---- The first user already has a home folder, so skel no longer reaches it ----
-
-cd $SKEL
-for FILE in .local/share/themes/*/gtk-3.0/gtk.css .config/labwc/autostart .config/pcmanfm/default/pcmanfm.conf .config/kanshi/config; do
-	[ -f "$FILE" ] || continue
-	su "$FIRST_USER_NAME" -c "umask 022; cp --parents '$FILE' ~/"
-done

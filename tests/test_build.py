@@ -258,6 +258,22 @@ class Building(ProjectTest):
             self.build(PIGEN_VERSION="tested")
             self.assertEqual(made(), "trixie")
             self.assertEqual(build.os_versions("arm64"), {"newest": "forky", "older": ["trixie", "bookworm"], "fresh": True})
+            # What to do when it doesn't work
+            self.pigen_does("exit 1")
+            publish("trixie-arm64", "trixie")
+            publish("arm64", "forky")
+            with self.assertRaisesRegex(build.BuildError, 'tested with Raspberry Pi OS trixie, not with forky.*OS_VERSION="trixie"'):
+                self.build(PIGEN_VERSION="newest")
+            with self.assertRaisesRegex(build.BuildError, "stopped with an error.$"):
+                self.build(OS_VERSION="trixie", PIGEN_VERSION="newest")
+            self.pigen_does('echo "this is $RELEASE"')
+
+            # The old one doesn't have its branch yet, but this project has a pi-gen for it
+            git("branch", "--delete", "--force", "trixie-arm64")
+            self.assertEqual(build.os_versions("arm64")["older"], ["trixie", "bookworm"])
+            self.build(OS_VERSION="trixie")
+            self.assertEqual(made(), "trixie")
+            self.assertEqual(self.of("note"), [])
 
         with mock.patch.object(build, "PIGEN_URL", str(self.temporary / "nowhere")), mock.patch.object(build.packages, "available", return_value=None):
             self.assertEqual(build.os_versions("arm64"), {"newest": "forky", "older": ["trixie", "bookworm"], "fresh": False})
@@ -271,6 +287,18 @@ class Building(ProjectTest):
                 self.build(OS_VERSION="bookworm")
             (self.work / "os-versions-arm64.json").unlink()
             self.assertEqual(build.os_versions("arm64"), {"newest": "trixie", "older": [], "fresh": False})
+
+    def test_pigen_has_moved(self):
+        upstream = self.temporary / "upstream"
+        shutil.copytree(self.pigen / "arm64", upstream)
+        for command in (("init", "--initial-branch", "main"), ("add", "--all"), ("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--message", "one")):
+            subprocess.run(["git", "-C", upstream, *command], check=True, capture_output=True)
+        with mock.patch.object(build, "PIGEN_URL", str(upstream)):
+            for version in ("newest", "trixie"):
+                self.build(PIGEN_VERSION="newest", OS_VERSION=version)
+                self.assertRegex(self.of("note")[0]["text"], "in another place now.*that came with this project")
+            with self.assertRaisesRegex(build.BuildError, "OS bookworm in another place now"):
+                self.build(OS_VERSION="bookworm")
 
     def test_a_package_that_does_not_exist(self):
         (self.project / "customize/packages.txt").write_text("htop\nhtpo\n")
@@ -286,6 +314,13 @@ class Building(ProjectTest):
             available.reset_mock()
             self.build()
             available.assert_not_called()
+
+    def test_a_refusal_keeps_the_system_that_is_ready(self):
+        self.build()
+        with mock.patch.object(build.packages, "available", return_value={"htop"}), self.assertRaisesRegex(build.BuildError, "htpo"):
+            self.build(EXTRA_PACKAGES="htpo", FIRST_USER_NAME="ola")
+        self.build()
+        self.assertTrue(self.of("plan")[0]["reused"])
 
     def test_real_pigen_says_what_it_makes(self):
         if not Path("/pi-gen").is_dir():
@@ -372,6 +407,54 @@ class Building(ProjectTest):
         self.assertLess(time.monotonic() - started, 10)
 
 
+# The parts of pi-gen and the image that our own stage needs
+STAND_INS = r"""
+on_chroot() { sed "s|/etc/|$ROOTFS_DIR/etc/|g" | HOME=$ROOTFS_DIR/home/kari bash -ec 'su() { bash -c "$3"; }; . /dev/stdin'; }
+run_in_image() { sed "s|/etc/|$ROOTFS_DIR/etc/|g" "$1" | bash -e; }
+"""
+
+
+class Stage(ProjectTest):
+    """Runs a script of our own stage, with a folder as the image."""
+
+    def run_script(self, name: str, **settings: str) -> str:
+        stage, self.image = self.temporary / "stage-custom", self.temporary / "image"
+        shutil.copytree(ROOT / "builder/stage-custom", stage)
+        (stage / "functions.sh").write_text(STAND_INS)
+        (self.image / "home/kari").mkdir(parents=True)
+        (self.image / "etc/apt/apt.conf.d").mkdir(parents=True)
+        for folder in ("skel", "xdg/labwc", "xdg/labwc-greeter"):
+            (self.image / "etc" / folder).mkdir(parents=True)
+        for folder in ("labwc", "labwc-greeter"):
+            (self.image / f"etc/xdg/{folder}/rc.xml").write_text("<openbox_config>\n</openbox_config>\n")
+        script = stage / name
+        return subprocess.run(["bash", "-e", script.name], cwd=script.parent, env=os.environ | {"ROOTFS_DIR": str(self.image), "PREPARED_DIR": str(self.temporary), "FIRST_USER_NAME": "kari"} | settings,
+                              check=True, capture_output=True, text=True).stdout
+
+    def read(self, name: str) -> str:
+        return (self.image / name).read_text()
+
+    def test_screen_of_a_desktop_that_keeps_its_look(self):
+        said = self.run_script("02-features/02-run.sh", HAS_DESKTOP="1", SCREEN_ROTATION="90", BLANK_MINUTES="010")
+        self.assertIn("so the desktop keeps Raspberry Pi's own look", said)
+        self.assertIn("Turning the screen, and turning it off after a while, may not work", said)  # None of its programs are here
+        for place in ("home/kari/.config/kanshi/config", "etc/xdg/labwc-greeter/config.kanshi"):
+            self.assertEqual(self.read(place).count('output "*" transform 270'), 3)
+        for place in ("home/kari/.config/labwc/autostart", "etc/xdg/labwc-greeter/autostart"):
+            self.assertIn("swayidle -w timeout 600 'wlopm --off \\*'", self.read(place))
+        self.assertIn("mapToOutput", self.read("etc/xdg/labwc/rc.xml"))
+
+    def test_screen_that_stays_as_it_is(self):
+        said = self.run_script("02-features/02-run.sh", HAS_DESKTOP="1", SCREEN_ROTATION="0", BLANK_MINUTES="0")
+        self.assertNotIn("Turning the screen", said)
+        self.assertEqual(list((self.image / "home/kari").iterdir()), [])
+
+    def test_updates_from_raspberry_pi(self):
+        """The archive of the next version has another name for itself, but not another address."""
+        self.run_script("02-features/04-run.sh", AUTO_UPDATES="1", FAIL2BAN="0")
+        self.assertIn('"site=archive.raspberrypi.com,codename=${distro_codename}";', self.read("etc/apt/apt.conf.d/52pi-image-updates"))
+
+
 class StartPage(ProjectTest):
     def page(self, apps: tuple[str, ...] = (), **changed: str) -> str:
         path = self.temporary / "page.html"
@@ -430,6 +513,15 @@ class StartPage(ProjectTest):
         self.assertIn("&lt;script&gt;&amp;", page)
         self.assertNotIn("<script", page)
         self.assertIn('href="https://x/?a=1&amp;b=&#x27;2&#x27;"', page)
+
+
+class Workflows(unittest.TestCase):
+    def test_an_issue_only_blames_what_failed(self):
+        """When a job before it failed, the main one didn't run, and the issue shouldn't say that it didn't work."""
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            tell = path.read_text().partition("\n  tell:\n")[2]
+            if jobs := re.search(r"needs: \[(.*)\]", tell):
+                self.assertRegex(tell, rf"title: .*needs\.({jobs[1].replace(', ', '|')})\.result", path.name)
 
 
 class Compose(unittest.TestCase):

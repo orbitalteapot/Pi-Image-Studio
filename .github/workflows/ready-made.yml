@@ -119,5 +119,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/tell
         with:
-          title: The ready-made images couldn't be made
-          text: Raspberry Pi has a new version, but making the ready-made images with it didn't work. The next try is in a week.
+          title: ${{ needs.images.result == 'failure' && 'The ready-made images couldn''t be made' || 'The weekly check for ready-made images didn''t finish' }}
+          text: >-
+            ${{ needs.images.result == 'failure'
+            && 'Raspberry Pi has a new version, but making the ready-made images with it didn''t work.'
+            || 'It couldn''t find out if Raspberry Pi has a new version, so no images were made.' }}
+            The next try is in a week.
