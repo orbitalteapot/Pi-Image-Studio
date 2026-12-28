@@ -805,6 +805,8 @@ class Menu:
             if value not in item["allowed"]:
                 if value == "n" and item["name"] in self.program.group:
                     raise KernelError(f"One of these has to be on. Choose another one instead of {label}.")
+                if value == "n" and item["by"]:
+                    raise KernelError(f"{label} stays on, because {item['by']} needs it.")
                 needs = self.program.ask("help", item["id"])["needs"]
                 raise KernelError(f"{label} can only be a module, unless these are built in: {needs}." if value == "y" and needs else
                                   f"{label} can't be {named_value(value)}.")

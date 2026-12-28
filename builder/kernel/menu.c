@@ -326,7 +326,7 @@ static void put_option(struct menu *menu)
 	fputs(",\"default\":", out);
 	put(default_of(sym));
 	fprintf(out, ",\"locked\":%s,\"by\":\"", locked ? "true" : "false");
-	if (locked && on_off(sym) && sym->rev_dep.tri != no)
+	if (on_off(sym) && sym->rev_dep.tri != no)
 		put_selecting(sym->rev_dep.expr, sym->rev_dep.tri, 0);
 	fputs("\",\"allowed\":[", out);
 	if (on_off(sym))
