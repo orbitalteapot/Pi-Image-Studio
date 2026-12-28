@@ -33,7 +33,8 @@ from .prepare import BUILDER, read_text
 from .settings import KERNEL_SOURCE, SETTINGS, Values, split_list
 
 OPTIONS_FILE = "customize/kernel/kernel.config"
-RECIPE = 1  # Change it when packages have to be built again because of a change in this file
+RECIPE = 2  # Change it when packages have to be built again because of a change in this file
+OLDEST = (5, 15)  # The compilers here can't build much older versions, and their options can't be shown
 
 # For compiling for every model, on an ordinary PC and on an ARM computer. The last line is for options
 # that you can choose: other ways to compress, and BTF.
@@ -47,10 +48,13 @@ MODELS = {
     ("arm64", "2712"): "Pi 5",
     ("armhf", "v6"): "Pi 1, Zero and Zero W",
     ("armhf", "v7"): "Pi 2, 3 and Zero 2 W",
+    ("armhf", "v7l"): "Pi 4 in 32-bit mode",
     ("armhf", "v8"): "Pi 4 and 5",
 }
 # The file with Raspberry Pi's own options. That of another model is bcm<model>_defconfig
-DEFAULTS = {"v6": ("arm", "bcmrpi"), "v7": ("arm", "bcm2709"), "v8": ("arm64", "bcm2711"), "2712": ("arm64", "bcm2712")}
+DEFAULTS = {"v6": ("arm", "bcmrpi"), "v7": ("arm", "bcm2709"), "v7l": ("arm", "bcm2711"), "v8": ("arm64", "bcm2711"), "2712": ("arm64", "bcm2712")}
+# The chips that only this kernel is for. The name of a newer one starts with its chip, and v8 is for all others
+CHIPS = {"v6": ("2708",), "v7": ("2709", "2710")}
 COMPILERS = {"arm64": "aarch64-linux-gnu-", "arm": "arm-linux-gnueabihf-"}
 
 CLOSED = "The kernel options were closed. Open them again."
@@ -223,7 +227,8 @@ def versions(source: str) -> dict:
                 "branches": [{"name": name, "kind": "recommended" if name == head else "other"} for name in branches[:50]]}
     # Not rpi-r.9.y or rpi-4.4.y_rebase, and not very old ones
     now = newest_first(head)
-    real = sorted((name for name in branches if re.fullmatch(r"rpi-\d+\.\d+\.y", name) and (not now or -newest_first(name)[0] >= -now[0] - 1)), key=newest_first)
+    oldest = max(OLDEST, (-now[0] - 1, 0)) if now else OLDEST
+    real = sorted((name for name in branches if re.fullmatch(r"rpi-\d+\.\d+\.y", name) and tuple(map(int, re.findall(r"\d+", name))) >= oldest), key=newest_first)
     return {"recommended": head, "fresh": fresh, "tags": sorted((tag for tag in tags if re.fullmatch(r"stable_\d{8}", tag)), key=newest_first)[:12],
             "branches": [{"name": name, "kind": "recommended" if name == head else "newer" if newest_first(name) < now else "older"} for name in real]}
 
@@ -260,6 +265,10 @@ class Target:
         return f"{self.system}-{self.key}"
 
     @property
+    def chips(self) -> tuple[str, ...]:
+        return CHIPS.get(self.key) or tuple(re.findall(r"^\d+", self.key))
+
+    @property
     def options(self) -> tuple[str, str]:
         """Where Raspberry Pi's own options are: the architecture and the file."""
         if known := DEFAULTS.get(self.key):
@@ -283,8 +292,9 @@ def targets(arch: str, version: str = "newest") -> list[Target]:
     return [Target(key, MODELS.get((arch, key), f"Kernel {key}"), arch) for key in dict.fromkeys(keys)]
 
 
-def models(arch: str) -> list[dict[str, str]]:
-    return [{"key": target.key, "label": target.label} for target in targets(arch)]
+def models(arch: str, version: str = "newest") -> list[dict[str, str]]:
+    """version is that of Raspberry Pi OS. An older one can have other models."""
+    return [{"key": target.key, "label": target.label} for target in targets(arch, version)]
 
 
 def chosen_targets(values: Values) -> list[Target]:
@@ -392,11 +402,15 @@ def get_tools(job: Job, proxy: str = "") -> None:
     folder = place("tools", f"{codename}-{platform.machine()}")
     for name in ("lists", "archives"):
         (folder / name / "partial").mkdir(parents=True, exist_ok=True)
+    # This container can be stopped at any moment. So files are safe on the disk before dpkg says so, and without
+    # a pty dpkg stops together with apt
     apt = ["apt-get", "-o", f"Dir::State::Lists={folder}/lists", "-o", f"Dir::Cache::Archives={folder}/archives", "-o", "APT::Keep-Downloaded-Packages=true",
-           "-o", "Acquire::Retries=3", "-o", "Dpkg::Options::=--force-unsafe-io", *(["-o", f"Acquire::http::Proxy={proxy}"] if proxy else [])]
+           "-o", "Acquire::Retries=3", "-o", "Dpkg::Options::=--no-force-unsafe-io", "-o", "Dpkg::Use-Pty=0", *(["-o", f"Acquire::http::Proxy={proxy}"] if proxy else [])]
     failed = "Couldn't install the tools to build a kernel. Check your internet connection and try again."
     environment = tidy_environment(DEBIAN_FRONTEND="noninteractive")
-    install = [*apt, "install", "-y", "--no-install-recommends", *TOOLS]
+    install = [*apt, "install", "-y", "--no-install-recommends", "--fix-broken", *TOOLS]
+    with suppress(KernelError):  # What was stopped halfway the last time. apt does the rest
+        job.run("dpkg", "--configure", "-a", failed=failed, environment=environment)
     if (folder / ".complete").exists():
         with suppress(KernelError):  # The kept packages may be too old for a new version of this container
             job.run(*install, failed=failed, environment=environment)
@@ -470,7 +484,10 @@ class Tree:
         self.source = place("linux")
         self.config = folder / ".config"
         # What was compiled for another version or by another compiler gives strange mistakes. ccache still has most of it
-        mark = f"{linux_version(self.source).rsplit('.', 1)[0]} {platform.freedesktop_os_release().get('VERSION_CODENAME')} {platform.machine()}"
+        version = linux_version(self.source)
+        if [int(number) for number in re.findall(r"\d+", version)] < list(OLDEST):
+            raise KernelError(f"{name} is Linux {version}, which is too old to build here. Choose version {'.'.join(map(str, OLDEST))} or a newer one.")
+        mark = f"{version.rsplit('.', 1)[0]} {platform.freedesktop_os_release().get('VERSION_CODENAME')} {platform.machine()}"
         if not (folder / "studio-version").exists() or (folder / "studio-version").read_text() != mark:
             shutil.rmtree(folder, ignore_errors=True)
             save(folder / "studio-version", mark)
@@ -489,8 +506,8 @@ class Tree:
     def defaults(self) -> str:
         """Raspberry Pi's own options for this version, as a complete .config."""
         if not options_file(self.arch, self.options).exists():
-            raise KernelError(f"{self.name} has no kernel for the {self.target.label}. Choose another version, or only other models."
-                              if self.target.key in DEFAULTS else f"{self.name} has no options for the kernel {self.target.key}. Choose a newer version.")
+            what = f"the {self.target.label}" if self.target.key in DEFAULTS else f"models with the kernel {self.target.key}"
+            raise KernelError(f"{self.name} has no kernel for {what}. Choose another version, or only other models.")
         self.make("-s", f"{self.options}_defconfig", failed="The options of the kernel couldn't be read.")
         return self.config.read_text(errors="replace")
 
@@ -906,12 +923,14 @@ class Kernels:
     """The kernels for an image. Looks at the start which ones have to be built, and which are ready from the last time."""
 
     def __init__(self, values: Values, project: Path, flavours: list[str] | None = None):
-        self.values, self.project = values, project
-        self.targets = chosen_targets(values if flavours is None else values | {"KERNEL_MODELS": " ".join(flavours)})
+        self.values = values = values if flavours is None else values | {"KERNEL_MODELS": " ".join(flavours)}
+        self.project = project
+        self.targets, self.every = chosen_targets(values), targets(values["ARCH"], values["OS_VERSION"])
         self.source = values["KERNEL_SOURCE"] or KERNEL_SOURCE
         self.name, self.commit, self.fresh = find_commit(self.source, values["KERNEL_VERSION"] or "recommended")
         self.options, self.patches = read_options(project), patches(project)
-        same = [RECIPE, self.commit, fingerprint(self.patches), sorted((name, value, isinstance(value, Text)) for name, value in self.options.items())]
+        chips = sorted(chip for target in self.every for chip in target.chips)  # See other_models
+        same = [RECIPE, self.commit, fingerprint(self.patches), chips, sorted((name, value, isinstance(value, Text)) for name, value in self.options.items())]
         self.recipe = hashlib.sha256(json.dumps(same).encode()).hexdigest()
         self.missing = [target for target in self.targets if not self.ready(target)]
 
@@ -927,7 +946,19 @@ class Kernels:
     def ready(self, target: Target) -> dict | None:
         """What was written down about the finished package, if it's still the right one."""
         made = read_json(place("packages", target.folder, "made.json"))
-        return made if made.get("recipe") == self.recipe and place("packages", target.folder, made["file"]).is_file() else None
+        if made.get("recipe") != self.recipe:
+            return None
+        # Without a file: this version has no kernel for these models. That is only fine when nobody asked for it
+        fine = place("packages", target.folder, made["file"]).is_file() if made["file"] else not self.values["KERNEL_MODELS"]
+        return made if fine else None
+
+    def finish(self, target: Target, file: str, notes: list[str]) -> None:
+        """Writes down what there is now, and removes older packages."""
+        folder = place("packages", target.folder)
+        save(folder / "made.json", json.dumps({"recipe": self.recipe, "file": file, "notes": notes}))
+        for old in folder.glob("*.deb"):
+            if old.name != file:
+                old.unlink()
 
     def build(self, emit: Emit, log: Path | None = None) -> list[Path]:
         with alone("build"):
@@ -942,7 +973,12 @@ class Kernels:
                     notes.setdefault(note, []).append(target.label)
             for note, labels in notes.items():
                 emit({"type": "note", "text": note if len(labels) == len(self.targets) else f"{note} ({', '.join(labels)})"})
-            return [place("packages", target.folder, about["file"]) for target, about in zip(self.targets, made, strict=True)]
+            ready = {target: place("packages", target.folder, about["file"]) for target, about in zip(self.targets, made, strict=True) if about["file"]}
+            others = [target.label for target in self.every if target not in ready]
+            if others and (self.patches or self.values["KERNEL_VERSION"] not in ("", "recommended") or not is_raspberry_pi(self.source)):
+                emit({"type": "note", "text": f"Raspberry Pi's kernel stays for {', '.join(others)}, but with the overlays of your own kernel, because there is one folder for all of them. "
+                                              "If a screen or sound card doesn't work there, build your own kernel for it too."})
+            return list(ready.values())
 
     def make(self, emit: Emit, log: Path | None) -> None:
         # The steps of a build have a key. The others are only a line in the log
@@ -954,6 +990,11 @@ class Kernels:
             emit({"type": "note", "text": f"Docker has {free} GB of free disk space. Your own kernel may need about {needed} GB."})
         get_tools(job, self.values["APT_PROXY"])
         get_source(self.source, self.name, self.commit, self.patches, job)
+        absent = [target for target in self.targets if not options_file(*target.options).exists()]
+        if not self.values["KERNEL_MODELS"] and len(absent) < len(self.targets):
+            for target in absent:
+                self.finish(target, "", [f"{self.name} doesn't have this kernel, so Raspberry Pi's own stays."])
+                folders.pop(target, None)
         trees = [Tree(target, folder, self.name, job) for target, folder in folders.items()]
         notes = [tree.choose(self.options) for tree in trees]  # All of them first, so a mistake shows early
         for tree, left_out in zip(trees, notes, strict=True):
@@ -974,12 +1015,10 @@ class Kernels:
         if len(found) != 1:
             raise KernelError(f"The kernel for {target.label} was built, but there is no package with it.")
         place("packages", target.folder).mkdir(parents=True, exist_ok=True)
-        path = finish_package(found[0], place("packages", target.folder), target, tree.job)
-        about = {"recipe": self.recipe, "file": path.name, "version": path.name.removeprefix("linux-image-").split("_")[0], "notes": notes}
-        save(path.with_name("made.json"), json.dumps(about))
-        for old in (*path.parent.glob("*.deb"), *folder.glob("*.deb")):
-            if old != path:
-                old.unlink()
+        path = finish_package(found[0], place("packages", target.folder), target, self.every, tree.job)
+        self.finish(target, path.name, notes)
+        for old in folder.glob("*.deb"):
+            old.unlink()
 
 
 def processors() -> int:
@@ -987,6 +1026,20 @@ def processors() -> int:
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 1024**3
     return max(1, min(len(os.sched_getaffinity(0)), memory + 1))
 
+
+# Every kernel puts its overlays in the same folder, and new firmware does that again for all kernels. Then the
+# ones of your own kernels go back. If you have several, the one that was built last counts.
+ON_TRIGGER = """\
+#!/bin/sh
+if [ "$1" = triggered ]; then
+	dpkg-query --show --showformat '${Version} ${Package}\\n' 'linux-image-*-studio-rpi-*' | sort -V | while read -r _ name; do
+		image="/boot/vmlinuz-${name#linux-image-}"
+		[ ! -e "$image" ] || DEB_MAINT_PARAMS=configure run-parts --regex=raspi-firmware --arg="${name#linux-image-}" --arg="$image" /etc/kernel/postinst.d
+	done
+	exit 0
+fi
+"""
+TRIGGERS = "interest-noawait /boot\ninterest-noawait /usr/lib/raspi-firmware\n"
 
 # Added to what the package does after it's installed
 AFTER_INSTALL = """\
@@ -1010,7 +1063,14 @@ exit 0
 """
 
 
-def finish_package(source: Path, folder: Path, target: Target, job: Job) -> Path:
+def other_models(file: Path, target: Target, every: list[Target]) -> bool:
+    """Whether this device tree is for a Pi that starts with another kernel."""
+    if target.chips:
+        return not file.name.startswith(tuple(f"bcm{chip}" for chip in target.chips))
+    return file.name.startswith(tuple(f"bcm{chip}" for other in every for chip in other.chips))
+
+
+def finish_package(source: Path, folder: Path, target: Target, every: list[Target], job: Job) -> Path:
     """Tells apt what this kernel is, so it can take the place of Raspberry Pi's own and the other way round."""
     work = source.with_suffix("")
     shutil.rmtree(work, ignore_errors=True)
@@ -1034,6 +1094,17 @@ def finish_package(source: Path, folder: Path, target: Target, job: Job) -> Path
     for name, more in (("postinst", AFTER_INSTALL), ("postrm", AFTER_REMOVE)):
         script = work / "DEBIAN" / name
         script.write_text(re.sub(r"(?m)^exit 0\s*\Z", "", script.read_text()) + more.format(key=target.key, version=version))
+    script = work / "DEBIAN/postinst"
+    script.write_text(ON_TRIGGER + script.read_text().removeprefix("#!/bin/sh\n"))
+    (work / "DEBIAN/triggers").write_text(TRIGGERS)
+    # Those of other models would replace the ones of the kernel that they use
+    trees = [path for path in (work / f"usr/lib/linux-image-{version}").rglob("bcm*.dtb") if path.parent.name != "overlays"]
+    others = [path for path in trees if other_models(path, target, every)]
+    if len(others) < len(trees):  # A new model may have another name than its chip
+        for path in others:
+            path.unlink()
+        if (sums := work / "DEBIAN/md5sums").exists():
+            sums.write_text("".join(line for line in sums.read_text().splitlines(True) if (work / line.rstrip("\n").split(maxsplit=1)[1]).exists()))
     # Raspberry Pi's scripts stop without this file, and Linux doesn't put it in its package by itself
     overlays, readme = work / f"usr/lib/linux-image-{version}/overlays", place("linux/arch/arm/boot/dts/overlays/README")
     overlays.mkdir(parents=True, exist_ok=True)

@@ -154,9 +154,15 @@ class Models(KernelTest):
         packages.write_text("initramfs-tools\nlinux-image-rpi-v8\nlinux-image-rpi-2712\nlinux-image-rpi-2812\nlinux-headers-rpi-v8\n")
         self.assertEqual(kernel.models("arm64"), [{"key": "v8", "label": "Pi 3, 4 and Zero 2 W"}, {"key": "2712", "label": "Pi 5"}, {"key": "2812", "label": "Kernel 2812"}])
         self.assertEqual(kernel.targets("arm64")[2].options, ("arm64", "bcm2812"))
+        older = self.work / "pi-gen/bookworm-armhf/stage0/02-firmware/01-packages"
+        older.parent.mkdir(parents=True)
+        older.write_text("linux-image-rpi-v6\nlinux-image-rpi-v7\nlinux-image-rpi-v7l\nlinux-image-rpi-v8\n")
+        (self.work / "pi-gen/bookworm-armhf/.complete").touch()
+        self.assertIn({"key": "v7l", "label": "Pi 4 in 32-bit mode"}, kernel.models("armhf", "bookworm"))
+        self.assertEqual(kernel.targets("armhf", "bookworm")[2].options, ("arm", "bcm2711"))
 
     def test_chosen(self):
-        self.assertEqual([target.folder for target in kernel.chosen_targets(values(ARCH="armhf"))], ["armhf-v6", "armhf-v7", "armhf-v8"])
+        self.assertEqual([target.folder for target in kernel.chosen_targets(values(ARCH="armhf", KERNEL_MODELS="v8 v6"))], ["armhf-v6", "armhf-v8"])
         self.assertEqual([target.key for target in kernel.chosen_targets(values(KERNEL_MODELS="2712"))], ["2712"])
         with self.assertRaisesRegex(KernelError, "no kernel called v7 for this image. Choose from: v8, 2712"):
             kernel.chosen_targets(values(KERNEL_MODELS="v8, v7"))
@@ -174,7 +180,7 @@ class Source(KernelTest):
         self.git("tag", "-a", "-m", "stable", "stable_20260101")
         self.git("branch", "rpi-6.12.y")
         self.second = self.commit("one\n2\nfour\n")
-        for name in ("rpi-7.4.y", "rpi-5.15.y", "rpi-4.19.y", "rpi-r.9.y", "rpi-6.6.y_rebase"):
+        for name in ("rpi-7.4.y", "rpi-5.15.y", "rpi-5.4.y", "rpi-4.19.y", "rpi-r.9.y", "rpi-6.6.y_rebase"):
             self.git("branch", name)
         self.replace(kernel, "KERNEL_SOURCE", self.source)
 
@@ -212,7 +218,7 @@ class Source(KernelTest):
         self.replace(kernel, "KERNEL_SOURCE", "https://example.com/linux")
         found = kernel.versions(self.source)
         self.assertEqual(found["branches"][0], {"name": "rpi-6.18.y", "kind": "recommended"})
-        self.assertEqual(len(found["branches"]), 7)
+        self.assertEqual(len(found["branches"]), 8)
 
     def test_commits(self):
         for version, expected in (("recommended", ("rpi-6.18.y", self.second)), ("rpi-6.12.y", ("rpi-6.12.y", self.first)), ("stable_20260101", ("stable_20260101", self.first)),
@@ -271,6 +277,35 @@ class Source(KernelTest):
         self.get(self.second)
         self.assertEqual((folder / "file.c").read_text(), "one\n2\nfour\n")
         self.assertEqual({path.name for path in folder.iterdir()}, {".git", "Makefile", "file.c", "new.c"})
+
+
+class Tools(KernelTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.programs, self.state = self.temporary / "bin", self.temporary / "interrupted"
+        self.programs.mkdir()
+        os.environ |= {"PATH": f"{self.programs}:{os.environ['PATH']}", "STATE": str(self.state)}
+        self.program("dpkg-query", "exit 1")
+        self.program("dpkg", '[ "$*" = "--configure -a" ] && rm "$STATE"')
+        # The message of the real one
+        self.program("apt-get", '[ ! -e "$STATE" ] || { echo "E: dpkg was interrupted, you must manually run dpkg --configure -a"; exit 100; }; echo "apt $*"')
+
+    def program(self, name: str, script: str) -> None:
+        (self.programs / name).write_text(f"#!/bin/sh\n{script}\n")
+        (self.programs / name).chmod(0o755)
+
+    def test_after_a_stopped_installation(self):
+        for _ in range(2):  # Also when the packages were downloaded before
+            self.state.touch()
+            kernel.get_tools(kernel.Job(self.events.append))
+        self.program("dpkg", 'rm "$STATE"; echo "dpkg: error processing package gcc-14"; exit 1')
+        self.state.touch()
+        kernel.get_tools(kernel.Job(self.events.append))  # apt installs that one again
+        installed = [line for line in self.of("log") if line.startswith("apt ") and " install " in line]
+        self.assertEqual(len(installed), 3)
+        for line in installed:
+            for option in ("--fix-broken", "Dpkg::Options::=--no-force-unsafe-io", "Dpkg::Use-Pty=0"):
+                self.assertIn(option, line)
 
 
 class Running(KernelTest):
@@ -465,6 +500,11 @@ class Tree(KernelTest):
         self.assertFalse((folder / "old.o").exists())
         with self.assertRaisesRegex(KernelError, "rpi-7.0.y has no kernel for the Pi 4"):
             kernel.Tree(target, folder, "rpi-7.0.y", tree.job).defaults()
+        with self.assertRaisesRegex(KernelError, "rpi-7.0.y has no kernel for models with the kernel 2812"):
+            kernel.Tree(kernel.Target("2812", "Kernel 2812", "arm64"), folder, "rpi-7.0.y", tree.job).defaults()
+        (source / "Makefile").write_text("VERSION = 5\nPATCHLEVEL = 4\nSUBLEVEL = 83\n")
+        with self.assertRaisesRegex(KernelError, "rpi-5.4.y is Linux 5.4.83, which is too old to build here. Choose version 5.15 or a newer one."):
+            kernel.Tree(target, folder, "rpi-5.4.y", tree.job)
 
 
 # Behaves like pi-gen's build.sh, without making a system
@@ -543,6 +583,24 @@ class Building(KernelTest):
         self.commit = "b" * 40
         self.assertEqual(self.build(), ["v8", "2712"])
 
+    def test_version_without_a_kernel_for_some_models(self):
+        kernel.save(kernel.options_file("arm64", "bcm2711"), "")
+        note = "rpi-6.18.y doesn't have this kernel, so Raspberry Pi's own stays. (Pi 5)"
+        self.assertEqual((self.build(), self.of("note")), (["v8"], [note]))
+        self.assertEqual([path.name for path in (self.project / "output/kernel").iterdir()], ["linux-image-6.18.70-studio-rpi-v8_6.18.70-0_arm64.deb"])
+        self.assertEqual((self.build(), self.of("note")), ([], [note]))
+        self.assertNotIn("kernel-source", self.of("step"))
+        self.assertEqual(self.build(KERNEL_MODELS="2712"), ["2712"])  # You asked for it. Tree.defaults says that it isn't possible
+
+    def test_overlays_are_shared(self):
+        self.build(KERNEL_MODELS="2712")
+        self.assertEqual(self.of("note"), [])
+        self.put("kernel/1.patch", "patch")
+        self.build(KERNEL_MODELS="2712")
+        self.assertRegex(self.of("note")[0], "^Raspberry Pi's kernel stays for Pi 3, 4 and Zero 2 W, but with the overlays of your own kernel")
+        self.build()
+        self.assertEqual(self.of("note"), [])
+
     def test_kernel_of_raspberry_pi(self):
         self.assertEqual(self.build(KERNEL="standard"), [])
         self.assertFalse((self.project / "output/kernel").exists())
@@ -588,8 +646,12 @@ class Package(KernelTest):
     def test_takes_the_place_of_raspberry_pis(self):
         name = "linux-image-6.18.70-studio-rpi-v8"
         work = self.temporary / "package"
-        for folder in ("DEBIAN", "boot"):
+        trees = work / "usr/lib/linux-image-6.18.70-studio-rpi-v8/broadcom"
+        for folder in ("DEBIAN", "boot", trees):
             (work / folder).mkdir(parents=True)
+        for tree in ("bcm2711-rpi-4-b", "bcm2712-rpi-5-b", "bcm2712d0-rpi-5-b"):
+            (trees / f"{tree}.dtb").write_text("")
+        (work / "DEBIAN/md5sums").write_text("".join(f"d41d8cd98f00b204e9800998ecf8427e  {path.relative_to(work)}\n" for path in sorted(trees.iterdir())))
         (work / f"boot/config-{name.removeprefix('linux-image-')}").write_text("CONFIG_WIREGUARD=m\n")
         (work / "DEBIAN/control").write_text(f"Package: {name}\nVersion: 6.18.70-1\nArchitecture: arm64\nMaintainer: x <x@y>\nDescription: Linux\n long\n")
         for script in ("postinst", "postrm"):
@@ -598,10 +660,12 @@ class Package(KernelTest):
         (self.temporary / "made").mkdir()
         made = self.temporary / f"made/{name}_6.18.70-1_arm64.deb"
         subprocess.run(["dpkg-deb", "--build", work, made], check=True, capture_output=True)
-        result = kernel.finish_package(made, self.work, kernel.Target("v8", "Pi 4", "arm64"), kernel.Job(self.events.append))
+        result = kernel.finish_package(made, self.work, kernel.Target("v8", "Pi 4", "arm64"), kernel.targets("arm64"), kernel.Job(self.events.append))
         self.assertEqual([path.name for path in self.work.iterdir()], [made.name])
         files = subprocess.run(["dpkg-deb", "--contents", result], check=True, capture_output=True, text=True).stdout
         self.assertRegex(files, r"-rw-r--r-- root/root .* ./usr/lib/linux-image-6.18.70-studio-rpi-v8/overlays/README\n")
+        self.assertIn("bcm2711-rpi-4-b.dtb", files)
+        self.assertNotIn("bcm2712", files)  # Those are for the kernel 2712
         fields = subprocess.run(["dpkg-deb", "--field", result, "Package", "Provides", "Conflicts", "Replaces", "Description"], check=True, capture_output=True, text=True).stdout
         self.assertEqual(fields, f"Package: {name}\nProvides: linux-image-studio-rpi-v8, wireguard-modules (= 1.0.0)\n"
                          "Conflicts: linux-image-studio-rpi-v8, linux-image-rpi-v8\nReplaces: linux-image-studio-rpi-v8\nDescription: Linux\n long\n")
@@ -609,9 +673,40 @@ class Package(KernelTest):
         subprocess.run(["dpkg-deb", "--control", result, out], check=True)
         for script in ("postinst", "postrm"):
             text = (out / script).read_text()
-            self.assertEqual((text.count("exit 0"), text.count("echo first")), (1, 1))
+            self.assertEqual((text.count("\nexit 0"), text.count("echo first"), text.startswith("#!/bin/sh\n")), (1, 1, True))
             self.assertIn("vmlinuz-*-rpi-v8", text)
             subprocess.run(["sh", "-n", out / script], check=True)
+        self.assertEqual((out / "md5sums").read_text().count("\n"), 1)
+        self.assertEqual((out / "triggers").read_text(), "interest-noawait /boot\ninterest-noawait /usr/lib/raspi-firmware\n")
+        self.triggered(out / "postinst")
+
+    def triggered(self, postinst: Path) -> None:
+        """Another kernel or new firmware was installed."""
+        boot, programs = self.temporary / "boot", self.temporary / "bin"
+        boot.mkdir()
+        programs.mkdir()
+        for name, text in (("dpkg-query", "printf '%s\\n' '6.18.70-3 linux-image-6.18.70-studio-rpi-2712' '6.18.70-20 linux-image-6.18.70-studio-rpi-v8' '6.18.70-1 linux-image-gone-studio-rpi-v8'"),
+                           ("run-parts", 'echo "$DEB_MAINT_PARAMS" "$@"')):
+            (programs / name).write_text(f"#!/bin/sh\n{text}\n")
+            (programs / name).chmod(0o755)
+        for name in ("2712", "v8"):
+            (boot / f"vmlinuz-6.18.70-studio-rpi-{name}").touch()
+        postinst.write_text(postinst.read_text().replace("/boot/", f"{boot}/"))
+        found = subprocess.run(["sh", postinst, "triggered", "/boot"], env={"PATH": f"{programs}:{os.environ['PATH']}"}, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(found, "".join(f"configure --regex=raspi-firmware --arg=6.18.70-studio-rpi-{name} --arg={boot}/vmlinuz-6.18.70-studio-rpi-{name} /etc/kernel/postinst.d\n"
+                                        for name in ("2712", "v8")))
+
+    def test_device_trees(self):
+        """Each Pi gets those of the kernel that it starts with, also a Pi that nobody knows yet."""
+        chips = ("bcm2708-rpi-b", "bcm2710-rpi-3-b", "bcm2711-rpi-4-b", "bcm2712d0-rpi-5-b", "bcm2812-rpi-6-b")
+        for system, keys, expected in (("arm64", "v8 2712", {"v8": "2708 2710 2711 2812", "2712": "2712"}),
+                                       ("arm64", "v8 2712 2812", {"v8": "2708 2710 2711", "2712": "2712", "2812": "2812"}),
+                                       ("arm64", "v8 2712 2812-rt v9", {"v8": "2708 2710 2711", "2812-rt": "2812", "v9": "2708 2710 2711"}),
+                                       ("armhf", "v6 v7 v7l v8", {"v6": "2708", "v7": "2710", "v7l": "2711 2712 2812", "v8": "2711 2712 2812"})):
+            every = [kernel.Target(key, key, system) for key in keys.split()]
+            for key, numbers in expected.items():
+                target = next(target for target in every if target.key == key)
+                self.assertEqual(" ".join(name[3:7] for name in chips if not kernel.other_models(Path(f"{name}.dtb"), target, every)), numbers, (keys, key))
 
 
 if __name__ == "__main__":
