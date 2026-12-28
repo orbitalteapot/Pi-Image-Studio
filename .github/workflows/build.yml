@@ -14,9 +14,6 @@ on:
         description: 64-bit (arm64) or 32-bit (armhf)
         type: choice
         options: [arm64, armhf]
-      apps:
-        description: Also start these Docker apps and log in (all, or names such as pihole nextcloud)
-        type: string
 
 permissions:
   contents: read
@@ -48,6 +45,29 @@ jobs:
       - name: Check a minimal configuration
         run: docker compose run --rm -e FIRST_USER_NAME=ci -e FIRST_USER_PASS=not-a-secret pi check
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/studio/package-lock.json
+
+      - name: Use Studio in a browser
+        working-directory: tests/studio
+        env:
+          PICTURES: ${{ runner.temp }}/studio
+        run: |
+          npm ci
+          npx playwright-core install chromium-headless-shell
+          npm test
+
+      - name: Keep the pictures of a failed test
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio
+          path: ${{ runner.temp }}/studio
+          if-no-files-found: ignore
+
       - name: Start Studio
         run: |
           docker compose up --detach
@@ -74,27 +94,3 @@ jobs:
       - uses: ./.github/actions/start-image
         with:
           arch: ${{ inputs.arch }}
-
-  # Downloads every Docker app, starts it and logs in, on the same kind of processor as a Pi has
-  apps:
-    if: github.event_name == 'workflow_dispatch' && inputs.apps
-    needs: test
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Make this computer look like a Pi
-        run: |
-          sudo apt-get install -y --no-install-recommends python3-pil
-          sudo useradd --non-unique --uid 1000 pi
-          # GitHub lets everyone write in new files in /opt. MariaDB doesn't trust such files
-          sudo setfacl --remove-default /opt
-          # Pi-hole answers the questions of the network itself
-          sudo cp /run/systemd/resolve/resolv.conf /run/resolv.conf
-          sudo systemctl mask --now systemd-resolved
-          sudo ln -sf /run/resolv.conf /etc/resolv.conf
-
-      - run: sudo xargs python3 tests/start/apps.py <<< "${APPS#all}"
-        env:
-          APPS: ${{ inputs.apps }}

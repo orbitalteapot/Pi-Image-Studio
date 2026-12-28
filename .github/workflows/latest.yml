@@ -1,0 +1,28 @@
+# The download links in the README go to the "latest" release, so that has to be one of the app. GitHub
+# gives that name to whatever is published last, also to ready-made images. This gives it back to the app.
+name: Latest release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    if: startsWith(github.event.release.tag_name, 'images-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          app=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | startswith("app-"))] | max_by(.publishedAt).tagName // empty')
+          if [ -n "$app" ] && ! gh release edit "$app" --latest; then
+            echo "::error::The download links in the README don't work now. Edit the release $app and choose \"Set as the latest release\"."
+            exit 1
+          fi

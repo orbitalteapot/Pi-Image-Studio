@@ -28,7 +28,9 @@ OFFICIAL = "https://downloads.raspberrypi.com/os_list_imagingutility_v4.json"
 # If that can't be read. A Zero 2 W has the processor of a Pi 3.
 DEVICES = {"Raspberry Pi 5": ("Also Pi 500", "pi5-64bit"), "Raspberry Pi 4": ("Also Pi 400", "pi4-64bit"),
            "Raspberry Pi 3": ("", "pi3-64bit"), "Raspberry Pi Zero 2 W": ("", "pi3-64bit")}
+# The first line only shows when you edit the release. GitHub doesn't remember this choice in a draft
 TEXT = """\
+<!-- Before you publish: turn off "Set as the latest release". The download links of the app need that name. -->
 Ready-made images for {models}. They are Raspberry Pi OS Lite with extras, made with [Pi Image Studio](https://github.com/{repository}). Nobody's password is in them: you choose your own.
 
 {images}

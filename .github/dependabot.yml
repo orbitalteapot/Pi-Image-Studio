@@ -1,10 +1,33 @@
+# Once a month, and everything of one kind in one pull request
 version: 2
 updates:
   - package-ecosystem: github-actions
     directories: [/, /.github/actions/*]
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: monthly
+  # The apps for the Pi. A pull request starts them and logs in: see workflows/apps.yml
+  - package-ecosystem: docker-compose
+    directories: [/builder/apps/*]
+    schedule:
+      interval: monthly
+    groups:
+      apps:
+        patterns: ["*"]
+    ignore: # Nextcloud and Immich say which version of their database they need
+      - dependency-name: mariadb
+      - dependency-name: "*immich-app/postgres"
+  # The desktop app, and the test of Studio
+  - package-ecosystem: npm
+    directories: [/desktop, /tests/studio]
+    schedule:
+      interval: monthly
+    groups:
+      npm:
+        patterns: ["*"]
