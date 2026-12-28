@@ -12,8 +12,9 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from . import own_wifi
 from .apps import APPS
-from .first_start import form
+from .first_start import OURS, form
 from .rules import network_file, wifi_name, wifi_password
 from .settings import SETTINGS, Values, chosen_apps, is_used, split_list
 from .splash import Splash, find_file, kiosk_still, wallpaper
@@ -268,11 +269,27 @@ def write_rootfs(values: Values, project: Path, apps: list[str], root: Path) -> 
         copy_app(app, root / "opt/compose" / app.name)
 
 
+def write_programs(root: Path, *names: str) -> None:
+    """Copies what runs on the Pi itself."""
+    for name in ("__init__.py", "first_start.py", "rules.py", *names):
+        write(root / OURS / "piimage" / name, (BUILDER / "piimage" / name).read_bytes())
+
+
+def has_wifi_file(values: Values) -> bool:
+    """If the Wi-Fi can be corrected with a file on the card. An image for other people has pi-setup.txt for that."""
+    return values["SHARE_IMAGE"] != "1" and values["DISABLE_WIFI"] != "1" and not values["HOTSPOT_NAME"]
+
+
+def write_wifi_file(values: Values, root: Path) -> None:
+    write_programs(root, "own_wifi.py")
+    for path in (own_wifi.FORM, own_wifi.EMPTY):
+        write(root / path, own_wifi.form(values))
+
+
 def write_first_start(values: Values, apps: list[str], shell: str, root: Path) -> None:
     """What sets up an image for other people on the Pi, with their own pi-setup.txt."""
-    folder = root / "usr/local/lib/pi-image"
-    for name in ("__init__.py", "first_start.py", "rules.py"):
-        write(folder / "piimage" / name, (BUILDER / "piimage" / name).read_bytes())
+    folder = root / OURS
+    write_programs(root)
     for key in apps:
         if (source := BUILDER / f"apps/{key}.password.sh").exists():
             write(folder / "apps" / source.name, read_text(source))
@@ -328,3 +345,5 @@ def prepare(values: Values, project: Path, out: Path) -> None:
     write_rootfs(values, project, apps, out / "rootfs")
     if share:
         write_first_start(values, apps, settings, out / "rootfs")
+    elif has_wifi_file(values):
+        write_wifi_file(values, out / "rootfs")

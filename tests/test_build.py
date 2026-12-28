@@ -371,6 +371,7 @@ class StartPage(ProjectTest):
         self.assertIn("press Ctrl+Alt+F2, and log in", self.page(ENABLE_SSH="0", KIOSK_URL="https://x.org"))
         self.assertIn("Kodi starts on the TV", self.page(ENABLE_SSH="0", APPS="kodi"))
         self.assertIn("pi-restore", page)
+        self.assertIn("pi-update", page)
         self.assertNotIn("pi-restore", self.page(ENABLE_SSH="0", APPS="kodi"))
 
     def test_a_desktop_opens_on_the_screen(self):
@@ -397,6 +398,13 @@ class StartPage(ProjectTest):
             self.assertIn(text, page)
         self.assertNotIn("Maker", page)
         self.assertNotIn("pi-setup.txt", self.page())
+        self.assertNotIn("pi-wifi.txt", page)
+
+    def test_correcting_the_wifi(self):
+        self.assertIn("The Wi-Fi doesn&#x27;t work, or you have a new router", self.page(WPA_ESSID="Home"))
+        self.assertIn("You want to use Wi-Fi</h3>", self.page())
+        for other in ({"HOTSPOT_NAME": "Mine"}, {"DISABLE_WIFI": "1"}):
+            self.assertNotIn("pi-wifi.txt", self.page(**other))
 
     def test_the_logo_may_disappear_during_the_build(self):
         self.assertIn("mypi is ready", self.page(SPLASH="custom"))

@@ -1,10 +1,11 @@
 #!/bin/bash -e
-# The command line: welcome dashboard, prompt, moving to a new image and logging in automatically.
+# The command line: welcome dashboard, prompt, updates, moving to a new image and logging in automatically.
 source ../functions.sh
 
 # One program with two names
 install -m 755 files/pi-backup "${ROOTFS_DIR}/usr/local/bin/pi-backup"
 ln -sfn pi-backup "${ROOTFS_DIR}/usr/local/bin/pi-restore"
+install -m 755 files/pi-update "${ROOTFS_DIR}/usr/local/bin/pi-update"
 
 if [ "${WELCOME}" = 1 ]; then
 	chmod -x "${ROOTFS_DIR}/etc/update-motd.d/10-uname"

@@ -13,6 +13,11 @@ if [ "${SHARE_IMAGE}" = 1 ]; then
 		# Made when the packages were installed, so every Pi would have the same ones. The Pi makes new ones.
 		rm -f /etc/ssh/ssh_host_*_key* /etc/ssl/private/ssl-cert-snakeoil.key
 	EOF
+elif [ -f "${ROOTFS_DIR}/boot/firmware/pi-wifi.txt" ]; then
+	install -m 644 files/pi-wifi.service "${ROOTFS_DIR}/etc/systemd/system/"
+	on_chroot <<- 'EOF'
+		systemctl enable pi-wifi.service
+	EOF
 fi
 
 # NetworkManager ignores profiles that others can read, and yours may come from Windows
