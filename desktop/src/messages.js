@@ -40,7 +40,7 @@ const screens = {
 
   stopped: ({ wasBuilding, startFailed }) => ({
     title: "Docker isn't running",
-    text: wasBuilding ? "It stopped while your image was being built. Start it and build again: the parts that were done are used again."
+    text: wasBuilding ? `It stopped while your ${wasBuilding} was being built. Start it and build again: the parts that were done are used again.`
       : "Pi Image Studio needs it to build your image.",
     button: start, note: startFailed ? "Docker couldn't be started from here. Open it yourself, and this window goes on by itself." : waits,
   }),
@@ -110,8 +110,8 @@ const screens = {
     note: "A VPN or a strict firewall can also be the reason.", button: again, log: true,
   }),
   diskFull: () => ({
-    title: "The disk is full", text: "Make some room on your computer and try again. You need about 12 GB, and more for an image with a desktop.",
-    note: "Docker Desktop also has its own limit: look in its settings, under Resources.", button: again, log: true,
+    title: "The disk is full", text: "Make some room on your computer and try again. You need about 12 GB, and more for an image with a desktop. Your own kernel takes about 15 GB on top of that.",
+    note: "Docker Desktop also has its own limit: look in its settings, under Resources.", button: again, second: { label: "Remove the saved base system", action: "free-space" }, log: true,
   }),
   port: () => ({ title: "Another program is in the way", text: "Pi Image Studio couldn't find a free place to listen on this computer. Close other programs that use Docker and try again.", button: again, log: true }),
   folder: ({ folder }) => ({
@@ -128,7 +128,7 @@ const screens = {
   }),
   closed: ({ wasBuilding }) => ({
     title: "Studio has stopped",
-    text: wasBuilding ? "Your image wasn't finished, because Docker stopped. Build it again: the parts that were done are used again." : "Docker was closed, or something else stopped it.",
+    text: wasBuilding ? `Your ${wasBuilding} wasn't finished, because Docker stopped. Build it again: the parts that were done are used again.` : "Docker was closed, or something else stopped it.",
     button: { label: "Open it again", action: "again" },
   }),
 };

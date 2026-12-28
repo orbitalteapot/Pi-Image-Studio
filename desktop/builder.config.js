@@ -1,3 +1,6 @@
+import path from "node:path";
+import { versionOf } from "./src/studio.js";
+
 // Makes the installers: npm run build. Signing starts by itself when the certificates are in the
 // environment: CSC_LINK and CSC_KEY_PASSWORD on a Mac, WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD on Windows.
 // With APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID, Apple checks the Mac app too.
@@ -12,14 +15,18 @@ export default {
   productName: "Pi Image Studio",
   copyright: "MIT licence",
   files: ["src", "page"],
-  // The project itself stays outside the archive, because Docker reads it. Pictures that someone added while trying it out stay at home
+  // The project itself stays outside the archive, because Docker reads it. What someone added in Studio while trying it out stays at home
   extraResources: [
     ...["Dockerfile", ".dockerignore", "compose.yaml", "config.example.env"].map((name) => ({ from: `../${name}`, to: `project/${name}` })),
     { from: "../builder", to: "project/builder", filter: ["**/*", "!**/__pycache__/**"] },
-    { from: "../customize", to: "project/customize", filter: ["**/*", "!splash/logo.*", "!splash/animation.*", "!wallpaper.*"] },
+    { from: "../customize", to: "project/customize", filter: ["**/*", "!splash/logo.*", "!splash/animation.*", "!wallpaper.*", "!kernel/kernel.config"] },
     { from: "../LICENSE", to: "LICENSE.txt" },
     "compose.desktop.yaml",
   ],
+  // Some kinds of files can be left out without a word, and then a part of Studio would only be missing in the app
+  async afterPack({ appOutDir, packager }) {
+    if (await versionOf(path.join(packager.getResourcesDir(appOutDir), "project")) !== await versionOf(path.join(import.meta.dirname, ".."))) throw new Error("Some files in builder/ didn't come along. Files such as .gitignore are always left out");
+  },
   electronLanguages: ["en-US", "en"], // Of Chromium's own texts
   // The app can't be used to run other programs with its name and permissions
   electronFuses: {

@@ -2,7 +2,7 @@
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, powerSaveBlocker, protocol, screen as displays, session, shell, Tray, WebContentsView } from "electron";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
@@ -11,7 +11,8 @@ import { defaultFolder, prepareFolder, projectIn } from "./folder.js";
 import { DOWNLOAD, findImager, openImager } from "./imager.js";
 import { contextMenu, setMenu } from "./menu.js";
 import { distroFrom, dockerPage, screen } from "./messages.js";
-import { answers, freePort, isFree, listen, Progress, reason, Studio, versionOf } from "./studio.js";
+import { answers, FIRST_PORT, freePort, listen, madeBy, Progress, reason, Studio, versionOf } from "./studio.js";
+import { lookForUpdate } from "./updates.js";
 
 const HERE = path.join(import.meta.dirname, "..");
 const FILES = app.isPackaged ? path.join(process.resourcesPath, "project") : process.env.PI_STUDIO_PROJECT ?? path.join(HERE, "..");
@@ -19,14 +20,18 @@ const CHANGES = path.join(app.isPackaged ? process.resourcesPath : HERE, "compos
 const START = "app://start/";
 const PAGES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
 const WEBSITE = "https://github.com/orbitalteapot/Pi-Image-Studio";
+const ORIGIN = `http://127.0.0.1:${FIRST_PORT}`; // Of Studio's page, whichever port it really has (see connectPage)
+const HOUR = 3_600_000;
 
 const saved = path.join(app.getPath("userData"), "state.json");
-let memory = {}; // The folder and the place of the window
+let memory = {}; // The folder, the place of the window and what to say about new versions
 let win, view, tray, studio, follower;
-let kept = null; // Studio's page while Docker is gone: {page, port, folder}. It may have settings that aren't saved
+let kept = null; // Studio's page while Docker is gone: {page, folder}. It may have settings that aren't saved
 let folder; // Of the Studio that is open now
 let now = { name: "looking" }; // The start screen. Not shown while there is a view
-let port = 0, building = false, image = null; // The file name of an image that is ready
+let port = 0, building = ""; // Or "image" or "kernel"
+let made = null; // What is ready: {file, kernel}
+let update = null, asked = 0; // A newer version of this app: {version, news}
 let attempt = new AbortController(), starting = null; // The command that starts the container
 let startedDocker = 0, startFailed = false, refused = ""; // The account that couldn't be added to the docker group
 let used = false; // There may be a container to stop
@@ -43,13 +48,21 @@ function render() {
   const system = { platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, distro: distro(), folder };
   win.webContents.send("show", {
     screen: view ? null : { ...screen(now.name, { ...system, ...now }), folder: folder.replace(homedir(), "~"), progress: now.progress },
-    bar: view && image ? { image, imager: Boolean(findImager()) } : null,
+    made: view && made ? { ...made, imager: Boolean(findImager()) } : null,
+    update: showsUpdate() ? update : null,
   });
   const menu = Menu.getApplicationMenu();
-  menu.getMenuItemById("free-space").enabled = Boolean(view) && !building;
-  for (const id of ["show-image", "open-imager"]) menu.getMenuItemById(id).enabled = Boolean(view && image);
+  menu.getMenuItemById("free-space").enabled = mayClean() && !building;
+  menu.getMenuItemById("show-made").enabled = Boolean(view && made);
+  menu.getMenuItemById("open-imager").enabled = Boolean(view && made && !made.kernel);
   if (!view) win.setTitle("Pi Image Studio");
 }
+
+/** One thing at a time: never during a build, and what it made comes first. A newer version can also be the way out when nothing works. */
+const showsUpdate = () => update && memory.tellUpdates !== false && memory.hiddenUpdate !== update.version && !building && (view ? !made : now.name === "failed");
+
+/** When the disk is full, Studio can't open. That is just when someone needs this. */
+const mayClean = () => Boolean(view) || now.name === "diskFull";
 
 function show(name, more = {}) {
   now = { name, ...more };
@@ -81,7 +94,7 @@ async function begin(more = {}) {
   attempt = new AbortController();
   const { signal } = attempt;
   folder = memory.folder;
-  image = null;
+  made = null;
   show("looking");
   win.webContents.send("log", null);
   for (;;) {
@@ -128,10 +141,9 @@ async function open(docker, signal) {
   try { await prepareFolder(folder, FILES); } catch (error) { return show(error.code === "ENOSPC" ? "diskFull" : "noFolder"); }
   if (signal.aborted) return;
 
-  const last = before?.port ?? (kept && await isFree(kept.port) ? kept.port : 0); // A page only works with its own port
   const taken = [];
   for (let result; result?.code !== 0;) {
-    port = (!taken.length && last) || await freePort(taken);
+    port = (!taken.length && before?.port) || await freePort(taken);
     if (signal.aborted) return;
     used = true;
     starting = studio.start({ folder, port, onLine: log }); // Never stopped halfway, because that can leave two containers that both don't run
@@ -144,7 +156,7 @@ async function open(docker, signal) {
   port ||= (await studio.running())?.port;
   if (!await answers(port, { signal })) return signal.aborted || fail((await studio.compose(["logs", "studio"], { onLine: log })).out);
   if (!await studio.seesFolder({ folder, port })) return signal.aborted || fail("mounts denied");
-  enter(port, signal);
+  return enter(port, signal);
 }
 
 /** Docker may have stopped halfway. Then its own screen is better than any other message. */
@@ -156,16 +168,25 @@ async function fail(output) {
   show(reason(output));
 }
 
-function enter(at, signal) {
+/**
+ * The page always has the same address, and this sends what it asks to the port that Studio has now. So the page
+ * and what it remembers stay when that is another one. Without a port it reaches nothing, because by then the
+ * port can belong to another program.
+ */
+const connectPage = (to = 1) => session.fromPartition("persist:studio").setProxy(to === FIRST_PORT ? { mode: "direct" }
+  : { mode: "fixed_servers", proxyRules: `http=127.0.0.1:${to}`, proxyBypassRules: "<-loopback>" });
+
+async function enter(at, signal) {
   if (signal.aborted) return;
   port = at;
-  if (kept?.port === port && kept.folder === folder && !kept.page.broken) return showStudio(kept.page);
+  await connectPage(port);
+  if (signal.aborted) return;
+  if (kept?.folder === folder && !kept.page.broken) return showStudio(kept.page);
   removeView();
-  const origin = `http://127.0.0.1:${port}`;
   const page = new WebContentsView({ webPreferences: { partition: "persist:studio", spellcheck: false, sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const { webContents } = page;
   page.setBackgroundColor(background());
-  onlyHere(webContents, (url) => url.startsWith(`${origin}/`));
+  onlyHere(webContents, (url) => url.startsWith(`${ORIGIN}/`));
   webContents.on("context-menu", (_event, options) => contextMenu(options)?.popup());
   webContents.on("page-title-updated", (_event, title) => {
     win.setTitle(title);
@@ -186,7 +207,7 @@ function enter(at, signal) {
     if (signal.aborted || quitting) return webContents.close();
     showStudio(page);
   });
-  webContents.loadURL(`${origin}/`).catch(() => { if (!signal.aborted) fail(""); });
+  webContents.loadURL(`${ORIGIN}/`).catch(() => { if (!signal.aborted) fail(""); });
 }
 
 function showStudio(page) {
@@ -225,8 +246,9 @@ function removeView() {
 function hideView() {
   follower?.();
   if (!view) return;
-  kept = { page: view, port, folder };
+  kept = { page: view, folder };
   view = null;
+  connectPage();
   win.contentView.removeChildView(kept.page);
   win.setProgressBar(-1);
 }
@@ -248,48 +270,52 @@ function openLink(url) {
 
 // ---- Builds ----
 
-/** Listens to Studio, to know if an image is being made. */
+/** Listens to Studio, to know if something is being made. */
 function follow() {
-  let last = 0, opened = null, failures = 0, close = () => {}, timer;
+  let last = 0, opened = null, failures = 0, what = "image", close = () => {}, timer;
   const connect = () => {
     close = listen(port, (event) => {
+      if (failures) connectPage(port);
       failures = 0;
       last = event.id ?? last;
       if (event.type === "hello") {
         opened ??= event.now;
-        setBuilding(event.state === "running");
+        setBuilding(event.state === "running" ? what : "");
       } else if (event.type === "started") {
-        image = null;
-        setBuilding(true);
+        made = null;
+        setBuilding(what = event.only === "kernel" ? "kernel" : "image");
       } else if (["done", "failed", "stopped"].includes(event.type)) {
-        if (event.type === "done") image = event.image;
-        setBuilding(false);
-        if (event.at > opened && event.type !== "stopped") tell(event.type);
+        if (event.type === "done") made = madeBy(event);
+        setBuilding("");
+        if (event.at > opened && event.type !== "stopped") tell(event.type, made?.kernel ? "kernel" : what);
       }
     }, () => {
+      if (!failures) connectPage(); // Until it's clear that this is still Studio
       if (++failures > 5) lost();
       else timer = setTimeout(connect, 1000);
     }, last);
   };
-  follower = () => { close(); clearTimeout(timer); setBuilding(false); };
+  follower = () => { close(); clearTimeout(timer); setBuilding(""); };
   connect();
 }
 
-function setBuilding(yes) {
+function setBuilding(what) {
+  const yes = Boolean(what);
   if (yes && blocker === null) blocker = powerSaveBlocker.start("prevent-app-suspension");
   if (!yes && blocker !== null) { powerSaveBlocker.stop(blocker); blocker = null; }
   if (!yes) win.setProgressBar(-1);
-  building = yes;
+  building = what;
   render();
   updateTray();
 }
 
-function tell(type) {
+/** what is "image" or "kernel". */
+function tell(type, what) {
   if (win.isFocused()) return;
   notification = new Notification({
-    done: { title: "Your image is ready", body: image },
+    done: { title: `Your ${what} is ready`, body: what === "image" ? made?.file : "Open Pi Image Studio to put it on your Pi." },
     failed: { title: "The build didn't work", body: "Open Pi Image Studio to see what happened." },
-    lost: { title: "Your image wasn't finished", body: "Docker stopped. Open Pi Image Studio to build it again." },
+    lost: { title: `Your ${what} wasn't finished`, body: "Docker stopped. Open Pi Image Studio to build it again." },
   }[type]);
   notification.on("click", showWindow);
   notification.show();
@@ -299,7 +325,7 @@ function tell(type) {
 async function lost() {
   const wasBuilding = building;
   hideView();
-  if (wasBuilding) tell("lost");
+  if (wasBuilding) tell("lost", wasBuilding);
   const state = await diagnose(findDocker());
   if (view || quitting) return;
   if (state === "ready") show("closed", { wasBuilding });
@@ -318,7 +344,7 @@ async function leave() {
 async function mayLeave() {
   if (!building) return closePage();
   const { response } = await message({
-    type: "question", message: "Your image is still being built", detail: "It can go on while this window is closed. You get a message when it's ready.",
+    type: "question", message: `Your ${building} is still being built`, detail: "It can go on while this window is closed. You get a message when it's ready.",
     buttons: ["Keep building", "Stop the build", "Cancel"], defaultId: 0, cancelId: 2, noLink: true });
   if (response === 0) {
     win.hide();
@@ -360,7 +386,7 @@ function updateTray() {
     tray.on("click", showWindow);
     tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open Pi Image Studio", click: showWindow }, { label: "Quit", click: leave }]));
   }
-  tray.setToolTip(building ? "Your image is being built" : image ? "Your image is ready" : "Pi Image Studio");
+  tray.setToolTip(building ? `Your ${building} is being built` : made ? `Your ${made.kernel ? "kernel" : "image"} is ready` : "Pi Image Studio");
 }
 
 function showWindow() {
@@ -401,7 +427,7 @@ const actions = {
   },
 
   async "choose-folder"() {
-    if (building) return message({ message: "Wait until your image is ready", detail: "You can choose another folder after that." });
+    if (building) return message({ message: `Wait until your ${building} is ready`, detail: "You can choose another folder after that." });
     const { filePaths: [chosen] } = await dialog.showOpenDialog(win, { title: "Choose a project folder", defaultPath: existsSync(folder) ? folder : homedir(), buttonLabel: "Use this folder", properties: ["openDirectory", "createDirectory"] });
     if (!chosen || building) return;
     const early = !used && ["building", "looking"].includes(now.name); // The folder isn't used yet
@@ -415,29 +441,62 @@ const actions = {
 
   async "free-space"() {
     const { response } = await message({
-      type: "question", message: "Remove the saved base system?", detail: "This gives Docker several gigabytes back. Your settings and images are kept. The next image takes as long as the first one again.",
+      type: "question", message: "Remove the saved base system?", detail: "This gives Docker several gigabytes back, and even more if you built your own kernel. Your settings and images are kept. The next build takes as long as the first one again.",
       buttons: ["Remove it", "Cancel"], defaultId: 0, cancelId: 1, noLink: true });
-    if (response !== 0 || building || !view || !await closePage()) return;
+    if (response !== 0 || building || !mayClean()) return;
+    hideView();
     show("cleaning");
     const { code, err } = await studio.removeSaved();
     if (code !== 0) await message({ type: "error", message: "The saved base system couldn't be removed", detail: err.trim().split("\n").at(-1) });
     begin();
   },
 
-  "show-image": () => { if (hasImage()) shell.showItemInFolder(path.join(folder, "output", image)); },
+  "show-made": () => { if (isThere()) shell.showItemInFolder(path.join(folder, "output", made.file)); },
   async "open-imager"() {
     const imager = findImager();
     if (!imager) return openLink(DOWNLOAD);
-    if (!hasImage()) return;
-    if (await openImager(imager, path.join(folder, "output", image), path.join(app.getPath("userData"), "your-image.rpi-imager-manifest"))) return;
-    message({ message: "Raspberry Pi Imager didn't open", detail: `Open it yourself, choose “Use custom” and pick ${image}.` });
+    if (!isThere()) return;
+    const { file } = made;
+    if (await openImager(imager, path.join(folder, "output", file), path.join(app.getPath("userData"), "your-image.rpi-imager-manifest"))) return;
+    message({ message: "Raspberry Pi Imager didn't open", detail: `Open it yourself, choose “Use custom” and pick ${file}.` });
   },
-  "hide-bar": () => { image = null; render(); },
+  "hide-made": () => { made = null; render(); },
+
+  "get-update": () => openLink(updatePage()),
+  "hide-update": () => { remember({ hiddenUpdate: update?.version }); render(); },
+  "tell-updates": () => {
+    remember({ tellUpdates: memory.tellUpdates === false, hiddenUpdate: undefined });
+    asked = 0;
+    checkForUpdate();
+    render();
+  },
+  async "look-for-update"() {
+    if (!await checkForUpdate(true)) return message({ message: "GitHub didn't answer", detail: "Check your internet connection and try again." });
+    if (!update) return message({ message: "You have the newest version", detail: `This is Pi Image Studio ${app.getVersion()}.` });
+    const { response } = await message({ message: `Pi Image Studio ${update.version} is here`, detail: update.news.map((point) => `• ${point}`).join("\n"), buttons: ["Go to the download page", "Not now"], defaultId: 0, cancelId: 1, noLink: true });
+    if (response === 0) openLink(updatePage());
+  },
 };
 
-function hasImage() {
-  if (image && existsSync(path.join(folder, "output", image))) return true;
-  message({ message: "The image isn't there any more", detail: `It was in ${path.join(folder, "output")}.` });
+// ---- New versions of this app ----
+
+/** Not the address in the answer, because that could be any. */
+const updatePage = () => (update ? `${WEBSITE}/releases/tag/app-${update.version}` : `${WEBSITE}/releases`);
+
+/** At the start and then once a day. Without internet it tries again an hour later. True if there was an answer. */
+async function checkForUpdate(anyway = false) {
+  if (!anyway && (memory.tellUpdates === false || Date.now() - asked < 24 * HOUR)) return false;
+  try {
+    update = await lookForUpdate((...request) => session.fromPartition("updates").fetch(...request), app.getVersion());
+    asked = Date.now();
+    if (win && !quitting) render();
+    return true;
+  } catch { return false; }
+}
+
+function isThere() {
+  if (made && existsSync(path.join(folder, "output", made.file))) return true;
+  message({ message: `The ${made?.kernel ? "kernel" : "image"} isn't there any more`, detail: `It was in ${path.join(folder, "output", made?.kernel ? "kernel" : "")}.` });
   return false;
 }
 
@@ -460,7 +519,8 @@ function remember(more) {
   memory = { ...memory, ...more };
   try {
     mkdirSync(path.dirname(saved), { recursive: true });
-    writeFileSync(saved, JSON.stringify(memory, null, 2));
+    writeFileSync(`${saved}.new`, JSON.stringify(memory, null, 2)); // When the computer stops halfway, the old one is still complete
+    renameSync(`${saved}.new`, saved);
   } catch { /* Then the defaults are used next time */ }
 }
 
@@ -478,7 +538,7 @@ function createWindow() {
   onlyHere(win.webContents, () => false);
   win.once("ready-to-show", () => win.show());
   win.on("resize", place);
-  win.on("focus", () => { if (image) render(); }); // Imager may have been installed in the meantime
+  win.on("focus", () => { if (made) render(); }); // Imager may have been installed in the meantime
   win.on("close", (event) => {
     remember({ bounds: win.getNormalBounds(), maximized: win.isMaximized() });
     if (quitting) return;
@@ -509,7 +569,7 @@ async function servePage({ url }) {
 }
 
 function ready() {
-  try { memory = JSON.parse(readFileSync(saved, "utf8")); } catch { /* The first start */ }
+  try { memory = { ...JSON.parse(readFileSync(saved, "utf8")) }; } catch { /* The first start */ }
   memory.folder ??= defaultFolder({ platform: process.platform, env: process.env, home: homedir(), documents: app.getPath("documents") });
   ({ folder } = memory);
   protocol.handle("app", servePage);
@@ -518,9 +578,11 @@ function ready() {
   studioSession.setPermissionCheckHandler((_contents, permission) => allowed(permission));
   studioSession.setPermissionRequestHandler((_contents, permission, answer) => answer(allowed(permission)));
   app.setAboutPanelOptions({ applicationName: "Pi Image Studio", applicationVersion: app.getVersion(), copyright: "MIT licence", credits: "A community project. Not made or endorsed by Raspberry Pi Ltd.", website: WEBSITE });
-  setMenu((action) => actions[action]());
+  setMenu((action) => actions[action](), { tellUpdates: memory.tellUpdates !== false });
   createWindow();
   begin();
+  checkForUpdate();
+  setInterval(() => checkForUpdate(), HOUR);
 }
 
 if (!app.requestSingleInstanceLock()) app.exit();

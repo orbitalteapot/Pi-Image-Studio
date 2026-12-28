@@ -45,7 +45,7 @@ export async function open(t, { mode, home, dark = false, env = {} } = {}) {
   self.app = await _electron.launch({
     colorScheme: dark ? "dark" : "light",
     args: [DESKTOP, ...(process.getuid?.() === 0 ? ["--no-sandbox"] : [])],
-    env: { ...outside, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), FAKE: fake, PI_STUDIO_DOCKER: docker, PI_STUDIO_PORT: "8180",
+    env: { ...outside, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), FAKE: fake, PI_STUDIO_DOCKER: docker, PI_STUDIO_PORT: "8180", PI_STUDIO_RELEASES: "http://127.0.0.1:1/",
       PATH: `${path.dirname(docker)}:${outside.PATH}`, PI_STUDIO_GROUP: "1", ...env }, // On GitHub, the account is in the docker group
   });
   self.start = await self.app.firstWindow();

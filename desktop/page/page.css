@@ -1,9 +1,9 @@
-/* On top of Studio's own style.css: the start screen, and the bar above Studio when an image is ready. */
+/* On top of Studio's own style.css: the start screen, and the bars above Studio when a build is ready or there is a new version. */
 
-body { padding: 0; user-select: none; }
-#text, #steps, #note, #folder, #log, #image { user-select: text; }
+body { display: flex; flex-direction: column; min-height: 100vh; padding: 0; user-select: none; }
+#text, #steps, #note, #folder, #log, #made-file, #update-news { user-select: text; }
 
-#start { box-sizing: border-box; display: flex; flex-direction: column; width: min(620px, 100vw - 64px); min-height: 100vh; margin: 0 auto; padding: 48px 0 24px; }
+#start { box-sizing: border-box; display: flex; flex: 1 0 auto; flex-direction: column; width: min(620px, 100vw - 64px); margin: 0 auto; padding: 48px 0 24px; }
 #start > img { display: block; margin: min(3.5vh, 60px) 0 26px; } /* Always in the same place, so nothing jumps */
 #start .lead { margin-top: 10px; font-size: 1.06rem; }
 #start .buttons { margin-top: 26px; }
@@ -28,12 +28,13 @@ body { padding: 0; user-select: none; }
 #where button { flex: none; margin-right: -12px; padding: 6px 12px; text-decoration: underline; text-underline-offset: 3px; }
 #start > :nth-last-child(2) { margin-bottom: 24px; }
 
-#done { display: flex; align-items: center; gap: 10px; min-height: 0; padding: 10px max(20px, calc((100vw - 1360px) / 2)); background: var(--panel); border-bottom: 1px solid var(--line); }
-#done p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#done #image { color: var(--soft); }
-#done button { flex: none; padding-block: 7px; }
-#done #close { padding: 8px; margin-right: -8px; }
-#done svg { display: block; }
+.bar { display: flex; align-items: center; gap: 10px; padding: 10px max(20px, calc((100vw - 1360px) / 2)); background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#update p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.bar p span { color: var(--soft); }
+.bar button { flex: none; padding-block: 7px; }
+.bar .quiet { padding: 8px; margin-right: -8px; }
+.bar svg { display: block; }
 .tick { flex: none; width: 8px; height: 15px; margin: -4px 8px 0 4px; border-right: 3px solid var(--good); border-bottom: 3px solid var(--good); rotate: 42deg; }
 
 @media (prefers-reduced-motion: reduce) {

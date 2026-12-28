@@ -2,10 +2,12 @@
 
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { open, until } from "./open.js";
 
 test("without Docker it opens the download page, and goes on when Docker is there", async (t) => {
@@ -149,10 +151,37 @@ test("settings that aren't saved are still there when Docker comes back", async 
   assert.equal(it.running(), false);
 });
 
+test("settings that aren't saved are still there when another program has taken the port", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  const page = await it.studio();
+  await page.fill("#name", "a change");
+  await page.evaluate(() => {
+    globalThis.heard = [];
+    new EventSource("/api/build/events").onmessage = ({ data }) => { heard.push(JSON.parse(data).type); };
+  });
+  await until(() => page.evaluate(() => heard.length));
+  await it.mode("stopped");
+  await it.stopStudio();
+  const asked = [], other = http.createServer((request, response) => { asked.push(request); response.writeHead(404).end(); });
+  t.after(() => { other.closeAllConnections(); other.close(); });
+  await until(() => new Promise((resolve) => { other.once("error", () => resolve(false)).listen(8180, "127.0.0.1", () => resolve(true)); }), "the port is taken");
+  await it.title("Docker isn't running");
+  await sleep(4000); // The page tries again every three seconds
+  await page.evaluate(() => { heard.length = 0; });
+  await it.mode("ready");
+  assert.equal(await it.studio(), page);
+  assert.equal(await page.inputValue("#name"), "a change");
+  assert.ok((await it.calls()).includes("the container has started on 8181"));
+  await until(() => page.evaluate(() => heard.length), "the page hears Studio again");
+  assert.match(await page.evaluate(async () => (await fetch("/api/save", { method: "POST" })).text()), /Studio/);
+  assert.deepEqual(asked.filter((request) => request.headers["user-agent"]).map((request) => request.url), [], "the other program gets nothing from the page");
+});
+
 test("uses another port when the first one is taken", async (t) => {
   const it = await open(t, { mode: "taken" });
   const page = await it.studio();
-  assert.notEqual(new URL(page.url()).port, "8180");
+  assert.equal(new URL(page.url()).port, "8180", "the page remembers things for this address");
+  assert.ok((await it.calls()).some((call) => call === "the container has started on 8181"));
 });
 
 test("a build goes on in the background, keeps the computer awake and ends with a message", async (t) => {
@@ -181,10 +210,10 @@ test("a build goes on in the background, keeps the computer awake and ends with 
   assert.deepEqual(await until(async () => { const told = await it.told(); return told.length && told; }), ["Your image is ready"]);
   await it.app.evaluate(({ app }) => { app.emit("second-instance"); });
   await until(() => it.window("isVisible"));
-  await it.start.locator("#done", { hasText: "my-pi.img.xz" }).waitFor();
+  await it.start.locator("#made", { hasText: "my-pi.img.xz" }).waitFor();
   await it.picture("done");
-  assert.deepEqual([await it.menu("show-image"), await it.menu("open-imager")], [true, true]);
-  await it.act("show-image");
+  assert.deepEqual([await it.menu("show-made"), await it.menu("open-imager")], [true, true]);
+  await it.act("show-made");
   await until(async () => (await it.asked()).at(-1) === "The image isn't there any more");
   await mkdir(path.join(it.folder, "output"), { recursive: true });
   await writeFile(path.join(it.folder, "output/my-pi.img.xz"), "");
@@ -192,9 +221,110 @@ test("a build goes on in the background, keeps the computer awake and ends with 
   await until(async () => (await it.links()).at(-1) === path.join(it.folder, "output/my-pi.img.xz"));
   await it.start.locator("#imager").click();
   await until(async () => (await it.links()).at(-1) === "https://www.raspberrypi.com/software/");
-  await it.start.locator("#close").click();
-  await it.start.locator("#done").waitFor({ state: "hidden" });
-  assert.equal(await it.menu("show-image"), false);
+  await it.start.locator("#hide-made").click();
+  await it.start.locator("#made").waitFor({ state: "hidden" });
+  assert.equal(await it.menu("show-made"), false);
+});
+
+test("a build of only the kernel", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  await it.studio();
+  await it.told();
+  it.says({ type: "started", only: "kernel" });
+  await until(async () => !await it.menu("free-space"));
+  await it.answer(2);
+  await it.close(); // Cancel
+  await until(async () => (await it.asked()).at(-1) === "Your kernel is still being built");
+  const file = "linux-image-6.18.70-studio-rpi-v8_1_arm64.deb";
+  await mkdir(path.join(it.folder, "output/kernel"), { recursive: true });
+  await writeFile(path.join(it.folder, "output/kernel", file), "");
+  await it.app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].isFocused = () => false; });
+  it.says({ type: "done", kernel: [file], version: "6.18.70-studio-rpi-v8", minutes: 12 });
+  await it.start.locator("#made", { hasText: "Your kernel is ready." }).waitFor();
+  assert.deepEqual(await it.told(), ["Your kernel is ready"]);
+  assert.deepEqual([await it.start.locator("#imager").isHidden(), await it.menu("open-imager"), await it.menu("show-made")], [true, false, true]);
+  await it.picture("kernel");
+  await it.start.locator("#show").click();
+  await until(async () => (await it.links()).at(-1) === path.join(it.folder, "output/kernel", file));
+  // The next one is an image again
+  it.says({ type: "started" });
+  await it.start.locator("#made").waitFor({ state: "hidden" });
+  it.says({ type: "done", image: "my-pi.img.xz" });
+  await it.start.locator("#imager").waitFor();
+});
+
+/** Answers like GitHub, and remembers what it was asked. */
+async function github(t, releases) {
+  const asked = [], server = http.createServer((request, response) => {
+    asked.push({ url: request.url, ...request.headers });
+    response.setHeader("Content-Type", "application/json").end(JSON.stringify(releases()));
+  }).listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.on("listening", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { asked, env: { PI_STUDIO_RELEASES: `http://127.0.0.1:${server.address().port}/releases` } };
+}
+const release = (version, more) => ({ tag_name: `app-${version}`, draft: false, prerelease: false, html_url: "https://evil.example/",
+  body: "Make images.\n\n## What's new\n\n- Choose your **own** kernel\n- <img src=x onerror=alert(1)> is only text\n", ...more });
+
+test("tells about a new version, but not during a build and not twice", async (t) => {
+  const { asked, env } = await github(t, () => [{ ...release("9.0.0"), tag_name: "images-2099-01-01" }, release("8.0.0", { draft: true }), release("2.10.0"), release("2.9.0")]);
+  const it = await open(t, { mode: "ready", env });
+  await it.studio();
+  await it.answer();
+  await it.start.locator("#update", { hasText: "Pi Image Studio 2.10.0 is here. Choose your own kernel · <img src=x onerror=alert(1)> is only text" }).waitFor();
+  await it.picture("update");
+  assert.equal(asked.length, 1);
+  assert.deepEqual([asked[0]["user-agent"], asked[0]["accept-language"]], ["Pi-Image-Studio", "en"]);
+  assert.deepEqual([asked[0].cookie, asked[0].referer, asked[0].origin], [undefined, undefined, undefined]);
+  it.says({ type: "started" });
+  await it.start.locator("#update").waitFor({ state: "hidden" });
+  it.says({ type: "done", image: "my-pi.img.xz" });
+  await it.start.locator("#hide-made").click();
+  await it.start.locator("#get-update").click();
+  assert.deepEqual(await until(async () => { const links = await it.links(); return links.length && links; }), ["https://github.com/orbitalteapot/Pi-Image-Studio/releases/tag/app-2.10.0"]);
+  await it.start.locator("#hide-update").click();
+  await it.start.locator("#update").waitFor({ state: "hidden" });
+  await it.act("look-for-update"); // From the menu it always answers
+  await until(async () => (await it.asked()).at(-1) === "Pi Image Studio 2.10.0 is here");
+  await it.close();
+  await it.closed();
+
+  const next = await open(t, { mode: "ready", home: it.home, env });
+  await next.studio();
+  await until(() => asked.length === 3);
+  await sleep(500);
+  assert.equal(await next.start.locator("#update").isHidden(), true);
+});
+
+test("a new version can be the way out when nothing works, and it can be turned off", async (t) => {
+  const { asked, env } = await github(t, () => [release("2.0.0")]);
+  const it = await open(t, { mode: "broken", env });
+  await it.title("That didn't work");
+  await it.start.locator("#update").waitFor();
+  await it.picture("broken");
+  await it.act("tell-updates");
+  await it.start.locator("#update").waitFor({ state: "hidden" });
+  await it.close();
+  await it.closed();
+  const next = await open(t, { mode: "broken", home: it.home, env });
+  await next.title("That didn't work");
+  assert.equal(asked.length, 1, "it doesn't even ask");
+  assert.equal(await next.app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("tell-updates").checked), false);
+  await next.act("tell-updates");
+  await next.start.locator("#update").waitFor();
+});
+
+test("no internet and strange answers are no reason to say anything", async (t) => {
+  let answer = { message: "API rate limit exceeded" };
+  const { asked, env } = await github(t, () => answer);
+  const it = await open(t, { mode: "ready", env });
+  await it.studio();
+  await until(() => asked.length === 1);
+  await it.answer();
+  answer = [null, 3, { tag_name: 5 }, { tag_name: "app-" }, release("../../evil"), release("1.0.0"), release("99.0.0", { prerelease: true }), release("99.0.0-beta.1")];
+  await it.act("look-for-update");
+  await until(async () => (await it.asked()).at(-1) === "You have the newest version");
+  assert.equal(await it.start.locator("#update").isHidden(), true);
 });
 
 test("stopping the build closes the app", async (t) => {
@@ -250,7 +380,7 @@ test("goes on with a build after a crash", async (t) => {
   await next.studio();
   assert.equal((await next.calls()).filter((call) => call.includes(" up ")).length, 1, "the container isn't started again");
   next.says({ type: "done", image: "my-pi.img.xz" });
-  await next.start.locator("#done", { hasText: "my-pi.img.xz" }).waitFor();
+  await next.start.locator("#made", { hasText: "my-pi.img.xz" }).waitFor();
 });
 
 test("Docker stops during a build, while the window is closed", async (t) => {
@@ -268,6 +398,41 @@ test("Docker stops during a build, while the window is closed", async (t) => {
   assert.deepEqual(await it.told(), ["Your image wasn't finished"]);
   await it.app.evaluate(({ app }) => { app.emit("second-instance"); });
   await it.picture("interrupted");
+});
+
+test("frees up disk space when the disk is full", async (t) => {
+  const it = await open(t, { mode: "full" });
+  await it.title("The disk is full");
+  assert.equal(await it.menu("free-space"), true);
+  await it.answer(0);
+  await it.mode("ready");
+  await it.start.locator("#second").click();
+  await it.studio();
+  assert.ok((await it.calls()).some((call) => call.endsWith("down --volumes")));
+});
+
+test("freeing up disk space keeps settings that aren't saved", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  const page = await it.studio();
+  await page.fill("#name", "a change");
+  await it.answer(0);
+  await it.act("free-space");
+  await until(async () => (await it.calls()).filter((call) => call.includes(" up ")).length === 2);
+  assert.equal(await it.studio(), page);
+  assert.equal(await page.inputValue("#name"), "a change");
+  assert.equal((await it.asked()).length, 1);
+});
+
+test("starts with the usual settings when its own file is damaged", async (t) => {
+  const it = await open(t, { mode: "ready" });
+  await it.studio();
+  const state = await it.app.evaluate(({ app }) => `${app.getPath("userData")}/state.json`);
+  await it.close();
+  await it.closed();
+  assert.ok(JSON.parse(await readFile(state, "utf8")).bounds);
+  await writeFile(state, "null");
+  const next = await open(t, { mode: "ready", home: it.home });
+  await next.studio();
 });
 
 test("another project folder, and freeing up disk space", async (t) => {
@@ -296,10 +461,10 @@ test("another project folder, and right after that another one", async (t) => {
     await it.app.evaluate(({ dialog }, chosen) => { dialog.showOpenDialog = async () => ({ filePaths: [chosen] }); }, path.join(it.home, name));
     await it.act("choose-folder");
   };
-  const starts = async () => (await it.calls()).filter((call) => / up |has started/.test(call)).map((call) => /--project-directory .*?(\w+) --progress/.exec(call)?.[1] ?? call);
+  const starts = async () => (await it.calls()).filter((call) => / up |has started/.test(call)).map((call) => /--project-directory .*?(\w+) --progress/.exec(call)?.[1] ?? "started");
   await choose("one");
   await until(async () => (await starts()).length === 3);
   await choose("two");
   await it.studio();
-  assert.deepEqual((await starts()).slice(2), ["one", "the container has started", "two", "the container has started"], "two at once get in each other's way");
+  assert.deepEqual((await starts()).slice(2), ["one", "started", "two", "started"], "two at once get in each other's way");
 });

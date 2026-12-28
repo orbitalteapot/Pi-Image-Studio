@@ -1,7 +1,7 @@
 {
   "name": "pi-image-studio",
   "productName": "Pi Image Studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Make your own Raspberry Pi OS",
   "homepage": "https://github.com/orbitalteapot/Pi-Image-Studio",
   "author": "orbitalteapot",

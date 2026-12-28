@@ -3,9 +3,9 @@
 // node test/smoke.js path/to/the/program docker    with the Docker of this computer: Studio, or on Windows what is wrong with Docker
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright-core";
@@ -46,12 +46,14 @@ if (WITH_DOCKER && platform !== "win32") {
   console.log(text);
   if (!WITH_DOCKER) assert.match(text, platform === "win32" ? /Docker Desktop for Windows/ : platform === "darwin" ? /Docker Desktop for Mac/ : /Terminal/);
 }
+const folder = (await page.locator("#folder").textContent()).replace(/^~/, homedir());
 if (process.env.PICTURE) await writeFile(process.env.PICTURE, await page.screenshot());
 
 // Not with kill(), because an AppImage starts the app as a program of its own
 await (await browser.newBrowserCDPSession()).send("Browser.close").catch(() => {});
 for (let i = 0; ended === null && i < 240; i++) await sleep(250);
 assert.equal(ended, 0, "The app doesn't close");
-if (studio) await assert.rejects(fetch(studio.url), "Studio still runs");
+// Not by its address, because the app can send that to another port
+if (studio) assert.equal(execFileSync("docker", ["ps", "--quiet", "--filter", `label=com.docker.compose.project.working_dir=${folder}`], { encoding: "utf8" }), "", "Studio still runs");
 console.log("\nThe app works.");
 process.exit();
