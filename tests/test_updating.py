@@ -13,13 +13,17 @@ FAKES = {
     "dpkg": "",
     "systemctl": 'case "$2" in *"@$FAILS".service) exit 1 ;; *new.service) touch "$HERE/new.started" ;; esac',
     "sleep": "",
+    "lslocks": 'if [ -e "$HERE/busy" ]; then echo /var/lib/apt/lists/lock; rm "$HERE/busy"; fi',
     "uname": 'echo "${KERNEL:-6.18.70+rpt-rpi-v8}"',
     "docker": """
 app=$(basename "$PWD")
 case "$*" in
     info) [ "$FAILS" != docker ] ;;
-    ps*) app=$(basename "${!#}"); [ "$app" = stopped ] || { echo "$app-1"; [ ! -e "$HERE/$app.started" ] || echo "$app-2"; } ;;
+    ps*) app=$(basename "${!#}"); [[ $app == stopped || $* == *"$HERE/compose/linked" ]] || { echo "$app-1"; [ ! -e "$HERE/$app.started" ] || echo "$app-2"; } ;;
+    *--help) echo "$HELP" ;;
+    *" build "*) [ "$FAILS" != "$app-build" ] ;;
     *pull*) [ "$FAILS" != "$app-pull" ] ;;
+    *.Image*) shift 3; for id; do echo "image-of-$id"; done ;;
     inspect*) echo "false ${RESTARTS:-0}" ;;
 esac""",
 }
@@ -75,8 +79,27 @@ class Updating(ProjectTest):
         self.assertIn("\nnew runs.", said)
         self.assertNotIn("same runs", said)
         self.assertNotIn("stopped.service", self.asked)
+        self.assertIn("image rm image-of-new-1\n", self.asked)  # Also when it has a name of its own, such as nextcloud:35
+        self.assertEqual(self.asked.count("image rm"), 1)
         self.assertEqual(self.asked.count("image prune"), 1)
         self.assertNotIn("prune --all", self.asked)
+
+    def test_an_app_on_another_drive(self):
+        drive = self.temporary / "ssd"
+        drive.mkdir()
+        (drive / "compose.yaml").touch()
+        (self.temporary / "compose/linked").symlink_to(drive)
+        self.assertIn("\nlinked\nIt was up to date already.", self.update("apps"))
+
+    def test_an_app_that_is_built_on_the_pi(self):
+        self.apps("blog", "same")
+        (self.temporary / "compose/blog/compose.yaml").write_text("services:\n  web:\n    build: .\n    image: blog\n")
+        self.update("apps", HELP="  --ignore-buildable  Ignore images that can be built")
+        self.assertIn("compose pull --ignore-buildable --quiet\n", self.asked)
+        self.assertEqual(self.asked.count("compose build --pull --quiet\n"), 1)
+        self.update("apps")  # The older docker-compose
+        self.assertNotIn("--ignore", self.asked)
+        self.assertIn("Something didn't work: blog. ", self.update("apps", works=False, FAILS="blog-build"))
 
     def test_goes_on_when_something_fails(self):
         self.apps("a", "b", "c")
@@ -105,6 +128,16 @@ class Updating(ProjectTest):
         self.program("dpkg", f"#!/bin/sh\necho new > {self.temporary}/boot/kernel8.img\n")
         self.assertIn("sudo reboot", self.update())
 
+    def test_waits_for_other_updates(self):
+        (self.temporary / "busy").touch()
+        self.assertIn("The Pi is busy with other updates.", self.update())
+        self.assertLess(self.asked.rindex("lslocks"), self.asked.index("dpkg"))
+        self.assertNotIn("busy", self.update())
+
+    def test_repairs_an_update_that_was_cut_off(self):
+        self.update()
+        self.assertRegex(self.asked, "apt-get .*--fix-broken full-upgrade")
+
     def test_own_kernel(self):
         self.assertIn("Your own kernel (6.18.70-studio-rpi-v8) doesn't get updates", self.update(KERNEL="6.18.70-studio-rpi-v8"))
         self.assertNotIn("kernel", self.update())
@@ -115,19 +148,34 @@ class Updating(ProjectTest):
             self.assertIn("running already", self.update(works=False))
         self.assertEqual(self.asked, "")
 
+    def answer(self, keys: str, lost: str = "") -> str:
+        """Types an answer, or loses the connection after a line of the script. Returns what the programs were asked."""
+        (self.temporary / "asked").write_text("")
+        ours, theirs = pty.openpty()
+        os.write(ours, keys.encode())
+        with subprocess.Popen([self.script], env=os.environ | {"PI_UPDATE_SERVICE": "1"}, stdin=theirs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+            os.close(theirs)
+            said = ""
+            for line in process.stdout:
+                said += line
+                if lost and lost in line:
+                    os.close(ours)
+        if not lost:
+            os.close(ours)
+        self.assertIn("Next are your Docker apps: one two\n", said)
+        self.assertIn("pi-backup", said)
+        return (self.temporary / "asked").read_text()
+
     def test_asks_before_it_touches_the_apps(self):
         self.apps("one", "two")
-        for answer, updates in (("n\n", False), ("\n", True)):
-            (self.temporary / "asked").write_text("")
-            ours, theirs = pty.openpty()
-            process = subprocess.Popen([self.script], env=os.environ | {"PI_UPDATE_SERVICE": "1"}, stdin=theirs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            os.write(ours, answer.encode())
-            said = process.communicate(timeout=60)[0]
-            os.close(theirs)
-            os.close(ours)
-            self.assertIn("Next are your Docker apps: one two\n", said)
-            self.assertIn("pi-backup", said)
-            self.assertEqual("pull" in (self.temporary / "asked").read_text(), updates)
+        for keys, updates in (("n\n", False), ("NO\n", False), ("\n", True), ("Yes\n", True), ("later\nq\nn\n", False), ("later\ny\n", True), ("\x04", False)):
+            self.assertEqual("compose pull" in self.answer(keys), updates, keys)
+
+    def test_leaves_the_apps_alone_when_the_connection_is_lost(self):
+        self.apps("one", "two")
+        self.program("dpkg", "#!/bin/sh\n/bin/sleep 0.5\n")
+        for lost in ("Updating the system", "Next are your"):
+            self.assertNotIn("docker", self.answer("", lost), lost)
 
 
 if __name__ == "__main__":

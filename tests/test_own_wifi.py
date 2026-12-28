@@ -2,6 +2,7 @@
 
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from support import ProjectTest, values
@@ -20,7 +21,7 @@ class OwnWifi(ProjectTest):
         self.pi = self.temporary / "prepared/rootfs"
         self.form, self.problem, self.profile = (self.pi / name for name in (own_wifi.FORM, own_wifi.PROBLEM, own_wifi.PROFILE))
         self.ran = []
-        for place, name, new in ((first_start, "ROOT", self.pi), (first_start, "run", self.run_program), (own_wifi, "run", self.run_program)):
+        for place, name, new in ((first_start, "ROOT", self.pi), (first_start, "run", self.run_program)):
             patch = mock.patch.object(place, name, new)
             patch.start()
             self.addCleanup(patch.stop)
@@ -51,13 +52,13 @@ class OwnWifi(ProjectTest):
         self.assertEqual(self.form.read_bytes(), form(self.settings))
 
     def test_empty_form(self):
-        text = decode(form(values()))
+        text = decode(form(values(**FIXED)))
         self.assertEqual(parse(text, FIELDS), ({}, []))
         for name in FIELDS:
             self.assertRegex(text, rf"(?m)^{name} =\r$")
         self.assertEqual(text.count("\n"), text.count("\r\n"))
-        self.assertNotIn("192.168", text)
-        self.assertIn("instead of 192.168.1.50.\r\nwifi name =", decode(form(values(**FIXED))))
+        self.assertIn("fixed address 192.168.1.50. ", text)
+        self.assertNotIn("address", decode(form(values())))
 
     def test_who_gets_the_file(self):
         self.make(WPA_ESSID="Home")
@@ -79,6 +80,54 @@ class OwnWifi(ProjectTest):
         self.start("wifi name = Home")
         self.expect(WPA_ESSID="Home", STATIC_IP="")
         self.assertIn("rfkill unblock wifi", self.ran)
+
+    def test_a_new_router_with_the_same_name(self):
+        self.make(WPA_ESSID="Home", WPA_PASSWORD="12345678", **FIXED)
+        self.assertIn("fixed address can't be changed", self.start("fixed address = 192.168.178.50"))
+        self.assertEqual(self.start("wifi name = Home\nwifi password = new password\nfixed address = none"), "")
+        self.expect(WPA_PASSWORD="new password", STATIC_IP="")
+
+    def join(self, name: str, ssid: str, password: str = "12345678") -> Path:
+        """A network that was joined on the Pi itself, such as with the desktop"""
+        path = self.profile.with_name(f"{name}.nmconnection")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"[connection]\nid={name}\nuuid=1-2\ntype=wifi\n\n[wifi]\nmode=infrastructure\nssid={ssid}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={password}\n")
+        return path
+
+    def test_more_than_one_network(self):
+        self.make(WPA_ESSID="Old router", WPA_PASSWORD="12345678")
+        fiber = self.join("Fiber-123", "Fiber-123")
+        self.join("Hotspot", "Mine").write_text("[connection]\ntype=wifi\n[wifi]\nmode=ap\nssid=Mine\n")
+        self.join("Wired", "").write_text("[connection]\ntype=ethernet\n")
+        before = self.profile.read_bytes(), fiber.read_bytes()
+        self.assertIn("more than one Wi-Fi network: Fiber-123, Old router. Also fill in", self.start("wifi password = new password"))
+        self.assertEqual((self.profile.read_bytes(), fiber.read_bytes()), before)
+        self.assertEqual(self.start("country = NO"), "")
+        self.assertEqual(self.start("wifi name = Fiber-123\nwifi password = new password"), "")
+        self.assertIn("psk=new\\spassword\n", fiber.read_text())
+        self.assertIn("uuid=1-2\n", fiber.read_text())
+        self.expect()
+        self.start("wifi name = Another\nwifi password = 87654321")  # Takes the place of the one from the build
+        self.expect(WPA_ESSID="Another", WPA_PASSWORD="87654321")
+
+    def test_only_a_network_that_was_joined_later(self):
+        self.make()
+        home = self.join("Home", r"a\\;b\\c")  # How NetworkManager writes a;b\c
+        self.assertEqual(self.start("wifi password = 87654321"), "")
+        self.assertIn("psk=87654321", home.read_text())
+        self.start("wifi name = a;b\\c\nwifi password = 11111111")
+        self.assertIn("psk=11111111", home.read_text())
+        self.assertFalse(self.profile.exists())
+
+    def test_wifi_that_was_turned_off(self):
+        self.make(WPA_ESSID="Home", WPA_PASSWORD="12345678")
+        state = self.pi / "var/lib/NetworkManager/NetworkManager.state"
+        state.parent.mkdir(parents=True)
+        state.write_text("[main]\nNetworkingEnabled=true\nWirelessEnabled=false\nWWANEnabled=true\n")
+        self.start("country = NO")
+        self.assertIn("WirelessEnabled=false", state.read_text())
+        self.start("wifi password = 87654321")
+        self.assertEqual(state.read_text(), "[main]\nNetworkingEnabled=true\nWirelessEnabled=true\nWWANEnabled=true\n")
 
     def test_no_wifi_before(self):
         self.make()

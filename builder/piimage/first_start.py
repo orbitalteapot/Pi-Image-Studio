@@ -227,12 +227,19 @@ def set_keyboard(keyboard: str, user: str) -> None:
     run("raspi-config", "nonint", "do_configure_keyboard", keyboard, check=False, env=os.environ | {"SUDO_USER": user})
 
 
+def turn_on_wifi() -> None:
+    """Also when somebody turned it off on the Pi itself, because NetworkManager remembers that."""
+    run("rfkill", "unblock", "wifi", check=False)
+    change(ROOT / "var/lib/NetworkManager/NetworkManager.state", "^WirelessEnabled=false$", "WirelessEnabled=true")
+
+
 def set_wifi(name: str, password: str) -> None:
     """The same profile as prepare.network_profiles makes"""
     automatic = {"method": "auto"}
     security = [("wifi-security", wifi_password(password))] if password else []
     profile = network_file("wifi", ("wifi", {"mode": "infrastructure", "ssid": wifi_name(name)}), *security, ("ipv4", automatic), ("ipv6", automatic))
     write(ROOT / "etc/NetworkManager/system-connections/wifi.nmconnection", profile, 0o600)
+    turn_on_wifi()
 
 
 def set_password(password: str, settings: dict[str, str]) -> None:
