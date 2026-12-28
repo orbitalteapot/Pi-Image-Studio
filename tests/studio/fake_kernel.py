@@ -50,6 +50,7 @@ class Menu:
 
     def __init__(self, project: Path, model: str) -> None:
         self.project, self.model = project, model
+        self.more = 0 if model == "v8" else 10  # Every kernel has its own numbers for the menus
         self.options = kernel.read_options(project)
 
     def close(self) -> None:
@@ -74,7 +75,10 @@ class Menu:
 
     def path(self, menu: int) -> list[dict]:
         title, above = MENUS[menu]
-        return [*(self.path(above) if above is not None else []), {"id": menu, "title": title}]
+        return [*(self.path(above) if above is not None else []), {"id": self.number(menu), "title": title}]
+
+    def number(self, menu: int) -> int:
+        return menu + self.more if menu else 0
 
     def item(self, name: str) -> dict:
         option, usable = OPTIONS[name], self.usable(name)
@@ -92,14 +96,14 @@ class Menu:
                 "value": next(option["name"] for option in options if option["value"] == "y"), "default": next(option["name"] for option in options if option["default"] == "y")}
 
     def page(self, id: int = 0) -> dict:
-        if id not in MENUS:
+        if (menu := next((menu for menu in MENUS if self.number(menu) == id), None)) is None:
             raise kernel.KernelError("The kernel doesn't have this menu or option.")
-        items = [{"id": number, "kind": "menu", "type": None, "name": None, "label": title, "value": "", "default": "", "allowed": [], "range": None, "locked": False,
-                  "chosen": False, "depth": 0, "page": True, "needs": "", "by": ""} for number, (title, above) in MENUS.items() if above == id]
-        here = [name for name, option in OPTIONS.items() if option.menu == id]
+        items = [{"id": self.number(number), "kind": "menu", "type": None, "name": None, "label": title, "value": "", "default": "", "allowed": [], "range": None, "locked": False,
+                  "chosen": False, "depth": 0, "page": True, "needs": "", "by": ""} for number, (title, above) in MENUS.items() if above == menu]
+        here = [name for name, option in OPTIONS.items() if option.menu == menu]
         items += [self.choice(label) for label in dict.fromkeys(OPTIONS[name].choice for name in here) if label]
         items += [self.item(name) for name in here if not OPTIONS[name].choice and self.usable(name)]
-        return {"id": id, "title": MENUS[id][0], "path": self.path(id)[:-1] if id else [], "items": items}
+        return {"id": id, "title": MENUS[menu][0], "path": self.path(menu)[:-1], "items": items}
 
     def search(self, text: str) -> dict:
         words = text.lower().replace("config_", "").split()
@@ -117,7 +121,7 @@ class Menu:
 
     # Changing something
 
-    def use(self, options: dict[str, str]) -> dict:
+    def replace(self, options: dict[str, str]) -> dict:
         before = {name: self.value(name) for name in OPTIONS}
         self.options = options
         kernel.write_options(self.project, options)
@@ -131,15 +135,15 @@ class Menu:
         option = OPTIONS[name]
         if option.range and not (value.isdecimal() and int(option.range[0]) <= int(value) <= int(option.range[1])):
             raise kernel.KernelError(f"“{option.label}” must be a number from {option.range[0]} to {option.range[1]}.")
-        return self.use(self.without([name]) | ({} if value == option.default else {name: value}))
+        return self.replace(self.without([name]) | ({} if value == option.default else {name: value}))
 
     def reset(self, name: str | None = None) -> dict:
-        return self.use(self.without([name]) if name else {})
+        return self.replace(self.without([name]) if name else {})
 
     def load(self, text: str) -> dict:
         given = kernel.parse_options(text)
         options = {name: value for name, value in given.items() if name in OPTIONS and value != OPTIONS[name].default and not (OPTIONS[name].choice and value == "n")}
-        return {"chosen": len(options), "unknown": sorted(given.keys() - OPTIONS.keys()), "left_out": [], **self.use(options)}
+        return {"chosen": len(options), "unknown": sorted(given.keys() - OPTIONS.keys()), "left_out": [], **self.replace(options)}
 
     def quick(self) -> list[dict]:
         return [{"key": quick.key, "label": quick.label, "help": quick.help, "on": all(self.value(name) == value for name, value in quick.options.items())}
@@ -147,7 +151,7 @@ class Menu:
 
     def set_quick(self, key: str, on: bool) -> dict:
         options = next(quick.options for quick in kernel.QUICK if quick.key == key)
-        return self.use(self.without(list(options)) | (options if on else {}))
+        return self.replace(self.without(list(options)) | (options if on else {}))
 
 
 def versions(_source: str) -> dict:

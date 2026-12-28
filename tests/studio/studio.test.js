@@ -31,6 +31,8 @@ test("from a starting point to a finished image", async (t) => {
   assert.equal(await it.page.title(), "Your image is ready · Pi Image Studio");
   await it.page.getByText("output/raspberrypi-lite-arm64.img.xz").waitFor();
   await it.page.getByText("ssh kari@raspberrypi.local", { exact: true }).waitFor();
+  await it.page.locator(".todo li", { hasText: "Fill in the file pi-wifi.txt" }).waitFor();
+  await it.page.locator(".todo li", { hasText: "Type pi-update" }).waitFor();
   await it.page.locator(".links li", { hasText: "https://raspberrypi.local:9090" }).waitFor();
   await it.picture("done");
 
@@ -120,10 +122,12 @@ test("a setup for every Pi", async (t) => {
   it.noErrors();
 });
 
+const optionIn = (page) => (name) => page.locator(".option", { has: page.locator(`code:text-is("CONFIG_${name}")`) });
+
 test("the options of your own kernel", async (t) => {
   const it = await open(t);
   const { page } = it;
-  const option = (name) => page.locator(".option", { has: page.locator(`code:text-is("CONFIG_${name}")`) });
+  const option = optionIn(page);
   const changes = page.locator(".changes"), dock = page.locator(".kernel .dock");
   await it.choose("KERNEL", /^Build your own/);
   await page.locator("#field-KERNEL_VERSION option", { hasText: "6.18, recommended" }).waitFor({ state: "attached" });
@@ -138,6 +142,10 @@ test("the options of your own kernel", async (t) => {
   await page.getByText("3 options found").first().waitFor();
   await it.button("Btrfs filesystem support").click();
   await page.getByText("a general purpose copy-on-write filesystem").waitFor();
+  await it.button("Btrfs POSIX Access Control Lists").click();
+  await page.getByText("Linux has no explanation for this one").waitFor();
+  assert.deepEqual(await page.locator(".explained:visible").evaluateAll((all) => all.flatMap((one) => [...one.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.data))), []);
+  await it.button("Btrfs POSIX Access Control Lists").click();
   await it.picture("kernel-search");
 
   // A change takes others along, and Undo brings everything back
@@ -181,6 +189,78 @@ test("the options of your own kernel", async (t) => {
   assert.ok(await timer.isChecked());
   await timer.uncheck();
   await page.getByText("You changed 1 option").waitFor();
+  it.noErrors();
+});
+
+test("the options when something else happens", async (t) => {
+  const it = await open(t);
+  const { page } = it;
+  const option = optionIn(page), dock = page.locator(".kernel .dock"), model = page.getByLabel("Show the options for");
+  await it.choose("KERNEL", /^Build your own/);
+  await page.getByRole("link", { name: "Open all kernel options" }).click();
+  await page.locator("#kernel-steps li").first().waitFor();
+  await it.elsewhere("api/kernel/close", {});
+  await it.heading("The options were closed");
+  await it.button("Open them again").click();
+  await it.heading("Kernel options");
+
+  // Another model has other numbers for its menus
+  await page.locator("#options .way", { hasText: "Device Drivers" }).click();
+  await page.locator("#options .way", { hasText: "Network device support" }).click();
+  await it.heading("Network device support");
+  await model.selectOption({ label: "Pi 5" });
+  await page.locator("#kernel-steps li").first().waitFor();
+  await it.heading("Network device support");
+  await page.locator(".trail", { hasText: "Device Drivers" }).waitFor();
+  await page.locator(".index a", { hasText: "File systems" }).click();
+  await it.heading("File systems");
+  await page.goBack();
+  await it.heading("Network device support");
+  await page.goBack(); // To a page of the first model
+  await it.heading("Device Drivers");
+  await page.locator(".index a", { hasText: "File systems" }).click();
+
+  // Undo is only for the last change
+  await option("BTRFS_FS").getByRole("radio", { name: "Off" }).click();
+  await it.says("Also changed, because they belong together");
+  await page.locator(".index a", { hasText: "Kernel Features" }).click();
+  await option("NR_CPUS").getByRole("textbox").fill("8");
+  await option("NR_CPUS").getByRole("textbox").press("Enter");
+  await dock.getByText("2 options changed").waitFor();
+  assert.equal(await page.locator("#toast.shown").count(), 0);
+
+  // The setup gets another name, and the options stay open
+  await page.locator("#setup-button").click();
+  await page.getByRole("button", { name: /^Rename / }).click();
+  await page.locator("#new-name").fill("Garage");
+  await it.button("Rename").click();
+  await page.locator("#setup-name", { hasText: "Garage" }).waitFor();
+  await page.getByRole("radio", { name: /^1000 HZ/ }).click();
+  await dock.getByText("3 options changed").waitFor();
+
+  await it.elsewhere("api/kernel/close", {});
+  await page.getByRole("radio", { name: /^100 HZ/ }).click();
+  await it.heading("These options aren't open any more");
+  await page.getByText("Your last change isn't saved. Everything before it is").waitFor();
+  await it.button("Open them again").click();
+  await it.heading("Kernel Features");
+  await page.locator("input[data-focus=HZ_1000]:checked").waitFor();
+  assert.equal(await model.inputValue(), "2712");
+  it.noErrors();
+});
+
+test("the versions of the kernel come when there is internet again", async (t) => {
+  const it = await open(t);
+  const { page } = it;
+  let online = false;
+  await page.route(/api\/kernel\/(versions|models)/, (route) => (online ? route.continue() : route.fulfill({ json: { error: "Couldn't reach github.com" } })));
+  await it.choose("KERNEL", /^Build your own/);
+  await it.row("KERNEL_VERSION").getByText("Couldn't reach github.com").waitFor();
+  online = true;
+  await page.evaluate(() => { dispatchEvent(new Event("focus")); });
+  await page.locator("#field-KERNEL_VERSION option", { hasText: "6.18, recommended" }).waitFor({ state: "attached" });
+  await it.row("KERNEL_MODELS").getByLabel("Pi 5").waitFor();
+  assert.equal(await page.getByText("Couldn't reach github.com").count(), 0);
   it.noErrors();
 });
 

@@ -842,7 +842,12 @@ class Menu:
 
     def reset(self, name: str | None = None) -> dict:
         with self.busy:
-            options = self.without(self.options, [name]) if name else {}
+            return self.replace(self.without(self.options, [name]) if name else {})
+
+    def replace(self, options: dict[str, str]) -> dict:
+        """Takes your options as they are, also what only matters for another model or version of the kernel."""
+        with self.busy:
+            options = {name: value for name, value in options.items() if name not in fixed(self.target)}
             self.load_options(options)
             return self.result(options)
 
@@ -904,9 +909,7 @@ class Menu:
             if key not in self.offered:
                 raise KernelError("This kernel doesn't have that.")
             if not on:
-                options = self.without(self.options, self.offered[key])
-                self.load_options(options)
-                return self.result(options)
+                return self.replace(self.without(self.options, self.offered[key]))
             if result := self.change(self.offered[key]):
                 return result
             raise KernelError("This doesn't go together with your other options. Set some of them back first.")

@@ -1,21 +1,37 @@
 // The section Kernel in the settings, and the lists that come from the internet: versions and models.
 
-import { kernelState, look, onKernel } from "./kernel.js";
+import { kernelState, look, noUndo, onKernel } from "./kernel.js";
 import { api, h, toast } from "./tools.js";
 
 const id = (setting) => `field-${setting.name}`;
 const described = (setting) => ({ "aria-labelledby": `label-${setting.name}`, "aria-describedby": `help-${setting.name} problem-${setting.name}` });
 const split = (text) => text.split(/[ ,]+/).filter(Boolean);
 
-/** Asks Studio again when the question changes. use(answer) also gets {error} when there is no answer. */
+const PAUSE = 5000;
+
+/** Asks Studio again when the question changes. use(answer) also gets {error} when there is no answer. Without
+ *  internet it asks once more later: when you are back on this page, or change a setting. */
 function live(path, use) {
-  let asked = null;
-  return (query) => {
+  let asked = null, last, failed = false;
+  function ask(query) {
     const question = `${path}?${new URLSearchParams(query)}`;
     if (question === asked) return;
-    asked = question;
-    api(question).catch(({ message }) => ({ error: message })).then((answer) => { if (asked === question) use(answer); });
-  };
+    [asked, last, failed] = [question, query, false];
+    api(question).catch(({ message }) => ({ error: message })).then((answer) => {
+      if (asked !== question) return;
+      use(answer);
+      failed = Boolean(answer.error) || answer.fresh === false;
+      if (failed) setTimeout(() => { if (failed && asked === question) asked = null; }, PAUSE); // Not for every letter that you type
+    });
+  }
+  for (const event of ["online", "focus"]) {
+    addEventListener(event, () => {
+      if (!failed) return;
+      asked = null;
+      ask(last);
+    });
+  }
+  return ask;
 }
 
 // ---- The version of Raspberry Pi OS ----
@@ -80,7 +96,11 @@ export function kernelVersionField(setting, change) {
     if (own.value.trim() !== value) own.value = value;
     note.textContent = known.error ?? (known.fresh === false ? "GitHub doesn't answer now. This list is from last time." : "");
   }
-  const ask = live("api/kernel/versions", (answer) => { known = answer; draw(); });
+  const ask = live("api/kernel/versions", (answer) => {
+    known = answer;
+    if (document.activeElement !== own) typing = false; // Without the list, every version had to be typed
+    draw();
+  });
   draw();
   return {
     node: h("div", { class: "version" }, list, own, note),
@@ -157,6 +177,7 @@ export function kernelPanel(page) {
   }
   function quickRow({ key, label, help }) {
     const input = h("input", { type: "checkbox", role: "switch", id: `quick-${key}`, "aria-describedby": `quick-help-${key}`, onchange: async () => {
+      noUndo();
       try {
         ({ quick } = await api("api/kernel/quick", { key, on: input.checked }));
       } catch (error) {

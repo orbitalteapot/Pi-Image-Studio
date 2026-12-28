@@ -39,9 +39,9 @@ function helpFor(item, actions, label) {
     if (!open || place.childNodes.length) return;
     try {
       const help = await actions.help(item.name);
-      place.replaceChildren(...(help.text.trim() ? paragraphs(help.text) : [h("p", {}, "Linux has no explanation for this one. Leave it as it is unless you know what it does.")]),
+      place.replaceChildren(...[...(help.text.trim() ? paragraphs(help.text) : [h("p", {}, "Linux has no explanation for this one. Leave it as it is unless you know what it does.")]),
         /\b(say|choose|select|answer) ['"]?[YMN]\b/i.test(help.text) && h("p", { class: "help" }, item.type === "tristate" ? "Y means built in, M means module, N means off." : "Y means on, N means off."),
-        help.needs && h("p", { class: "needs-all" }, h("strong", {}, "Needs "), ...withLinks(help.needs, actions.goTo)));
+        help.needs && h("p", { class: "needs-all" }, h("strong", {}, "Needs "), ...withLinks(help.needs, actions.goTo))].filter(Boolean));
     } catch (error) { place.replaceChildren(h("p", {}, error.message)); }
   } }, label, icon("down"));
   return { title, place };
