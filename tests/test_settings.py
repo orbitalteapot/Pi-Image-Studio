@@ -70,8 +70,8 @@ class Checking(unittest.TestCase):
         for name, value in (
             ("FIRST_USER_NAME", "pi"), ("TARGET_HOSTNAME", "my-pi4"), ("WPA_PASSWORD", ""), ("WPA_PASSWORD", 'a b;"\\$`12'),
             ("WPA_COUNTRY", "NO"), ("TIMEZONE_DEFAULT", "America/Argentina/Buenos_Aires"), ("LOCALE_DEFAULT", "nb_NO.UTF-8"),
-            ("KEYBOARD_KEYMAP", "no"), ("PUBKEY_SSH_FIRST_USER", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me@laptop"),
-            ("KIOSK_URL", "https://example.com/a?b=1&c=$d#e"), ("STATIC_IP", "192.168.1.50/24"), ("STATIC_DNS", "1.1.1.1, 9.9.9.9"),
+            ("KEYBOARD_KEYMAP", "no"),
+            ("KIOSK_URL", "https://example.com/a?b=1&c=$d#e"), ("STATIC_IP", "192.168.1.50/24"), ("STATIC_IP", "192.168.1.0/16"), ("STATIC_IP", "192.168.1.2/30"), ("STATIC_DNS", "1.1.1.1, 9.9.9.9"),
         ):
             self.assertIsNone(settings.problem_with(name, value), f"{name}={value}")
 
@@ -84,6 +84,7 @@ class Checking(unittest.TestCase):
             ("PUBKEY_SSH_FIRST_USER", "ssh-ed25519 AAAA $(id)"), ("SPLASH_COLOR", "red"), ("KIOSK_URL", 'https://x/"; id'), ("KIOSK_URL", "example.com"),
             ("KIOSK_URL", "https://example.com/"), ("WPA_ESSID", "Home\u2028"), ("FIRST_USER_PASS", "\x1cpass"),
             ("APPS", "docker nothing"), ("FIRST_USER_PASS", "two\nlines"), ("FIRST_USER_PASS", "x" * 257), ("STATIC_IP", "192.168.1.50"),
+            ("STATIC_IP", "192.168.1.0/24"), ("STATIC_IP", "192.168.1.255/24"), ("STATIC_IP", "10.0.255.255/16"), ("STATIC_IP", "192.168.1.7/30"),
         ):
             self.assertIsNotNone(settings.problem_with(name, value), f"{name}={value}")
 
@@ -94,6 +95,7 @@ class Checking(unittest.TestCase):
             ("STATIC_GATEWAY", {"STATIC_IP": "192.168.1.50/24"}),
             ("STATIC_GATEWAY", {"STATIC_IP": "192.168.1.50/24", "STATIC_GATEWAY": "192.168.2.1"}),
             ("STATIC_IP", {"STATIC_IP": "192.168.1.1/24", "STATIC_GATEWAY": "192.168.1.1"}),
+            ("STATIC_GATEWAY", {"STATIC_IP": "192.168.1.50/24", "STATIC_GATEWAY": "192.168.1.0"}),
             ("HOTSPOT_NAME", {"HOTSPOT_NAME": "Pi", "HOTSPOT_PASSWORD": "hunter22", "WPA_ESSID": "Home"}),
             ("HOTSPOT_NAME", {"HOTSPOT_NAME": "Pi", "HOTSPOT_PASSWORD": "hunter22", "APPS": "pihole"}),
             ("STATIC_IP", {"STATIC_IP": "192.168.1.50/255.255.255.0", "STATIC_GATEWAY": "192.168.1.1"}),
@@ -109,7 +111,23 @@ class Checking(unittest.TestCase):
         self.assertEqual(problems(ENABLE_SSH="0", PUBKEY_ONLY_SSH="1", SPLASH="default", SPLASH_TEXT="x" * 99), {})
 
 
+    def test_a_weak_password_with_ssh_gets_a_note(self):
+        for password in ("a", "kari", "Kari2024!", "raspberry123", "12345678901", "aaaaaaaaaaa", "Password1", "mypi-1234"):
+            found = values(FIRST_USER_PASS=password, TARGET_HOSTNAME="mypi")
+            self.assertEqual((list(settings.advice(found)), settings.check(found)), (["FIRST_USER_PASS"], {}), password)
+        for changed in ({"FIRST_USER_PASS": "correct horse battery"}, {"FIRST_USER_PASS": ""}, {"FIRST_USER_PASS": "a", "ENABLE_SSH": "0"}, {"FIRST_USER_PASS": "a", "SHARE_IMAGE": "1"},
+                        {"FIRST_USER_PASS": "a", "PUBKEY_ONLY_SSH": "1", "PUBKEY_SSH_FIRST_USER": "a key"}):
+            self.assertEqual(settings.advice(values(**changed)), {}, changed)
+        self.assertIn("Block repeated wrong passwords", settings.advice(values(FIRST_USER_PASS="a"))["FIRST_USER_PASS"])
+        self.assertNotIn("Block", settings.advice(values(FIRST_USER_PASS="a", FAIL2BAN="1"))["FIRST_USER_PASS"])
+
+
 class Region(unittest.TestCase):
+    def test_another_country_keeps_what_you_chose_yourself(self):
+        self.assertEqual(settings.for_country(values(), "SE"), settings.region_defaults("SE"))
+        self.assertEqual(settings.for_country(values(KEYBOARD_KEYMAP="de", TIMEZONE_DEFAULT="Europe/Madrid"), "SE"), {"LOCALE_DEFAULT": "en_GB.UTF-8"})
+        self.assertEqual(settings.for_country(values(KEYBOARD_KEYMAP="nonsense", TIMEZONE_DEFAULT="Europe/Madrid", LOCALE_DEFAULT="nb_NO.UTF-8"), "SE"), {"KEYBOARD_KEYMAP": "se"})
+
     def test_every_country_gets_valid_suggestions(self):
         for country in settings.countries():
             for name, value in settings.region_defaults(country).items():

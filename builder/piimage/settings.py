@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from . import ssh_keys
 from .apps import APPS, PRESETS, with_docker
 from .rules import (WIFI_PASSWORD, ZONEINFO, check_country, check_hostname, check_keyboard, check_password, check_time_zone, check_wifi_name,  # noqa: F401
                     check_wifi_password, countries, country_names, keyboards, matches, time_zones, usual_keyboard, usual_time_zone)
@@ -79,6 +80,11 @@ def check_user(value: str) -> str | None:
     return f'can\'t be "{value}": the system already uses that name' if value in taken else None
 
 
+def is_edge(address: ipaddress.IPv4Address, network: ipaddress.IPv4Network) -> bool:
+    """The first address is the network itself, and the last one means every device in it."""
+    return address in (network.network_address, network.broadcast_address)
+
+
 def check_ip(value: str) -> str | None:
     try:
         ipaddress.IPv4Interface(value)
@@ -87,7 +93,11 @@ def check_ip(value: str) -> str | None:
     if "/" not in value:
         return "needs the network size at the end, usually /24: " + value + "/24"
     # Python also reads /255.255.255.0, but NetworkManager doesn't
-    return None if re.fullmatch(r"[0-9.]+/([1-9]|[12][0-9]|30)", value) else "must be an address and network size, such as 192.168.1.50/24"
+    if not re.fullmatch(r"[0-9.]+/([1-9]|[12][0-9]|30)", value):
+        return "must be an address and network size, such as 192.168.1.50/24"
+    if is_edge(ipaddress.IPv4Interface(value).ip, ipaddress.IPv4Interface(value).network):
+        return "is the first or last address of the network, and no device can have those. Choose one in between"
+    return None
 
 
 def check_addresses(value: str) -> str | None:
@@ -196,9 +206,8 @@ GROUPS: tuple[Group, ...] = (
     )),
     Group("ssh", "Remote access", "Log in from another computer", (
         switch("ENABLE_SSH", "SSH", "Log in with: ssh <username>@<name>.local", "1", base=True),
-        Setting("PUBKEY_SSH_FIRST_USER", "Your public key", help="Optional. The whole line from a file like ~/.ssh/id_ed25519.pub", base=True, personal=True,
-                placeholder="ssh-ed25519 AAAA...", needs=("ENABLE_SSH", ("1",)),
-                check=matches(r"(ssh-|ecdsa-|sk-)[a-z0-9@.-]+ [A-Za-z0-9+/=]+( [^\"$`\\]*)?", "doesn't look like a public key. It should start with ssh-ed25519 or ssh-rsa")),
+        Setting("PUBKEY_SSH_FIRST_USER", "Your public key", help="Optional. The whole line from a file like ~/.ssh/id_ed25519.pub. Several keys: put a comma between them",
+                base=True, personal=True, placeholder="ssh-ed25519 AAAA...", needs=("ENABLE_SSH", ("1",)), check=ssh_keys.check),
         switch("PUBKEY_ONLY_SSH", "Only allow the key", "Safer: SSH never accepts the password", base=True, personal=True, needs=("ENABLE_SSH", ("1",))),
         Setting("CONNECT_KEY", "Raspberry Pi Connect key", "secret", advanced=True, personal=True, placeholder="rpuak_...",
                 help="Reach your Pi from any browser. Get the key at connect.raspberrypi.com and start the Pi within six hours: it works once",
@@ -347,6 +356,8 @@ def check(values: Values) -> dict[str, str]:
             also("STATIC_GATEWAY", "must be one address in the same network as the fixed IP address")
         elif gateway[0] == str(fixed.ip):
             also("STATIC_IP", "is the address of your router. Choose another one for the Pi")
+        elif is_edge(ipaddress.IPv4Address(gateway[0]), fixed.network):
+            also("STATIC_GATEWAY", "is the first or last address of the network, and no router can have those. It usually ends in .1")
     if values["STATIC_IP"] and values["STATIC_DEVICE"] == "wifi" and not values["WPA_ESSID"]:
         also("STATIC_DEVICE", "is Wi-Fi, but there is no Wi-Fi name")
     if values["HOTSPOT_NAME"] and values["WPA_ESSID"]:
@@ -365,6 +376,23 @@ def check(values: Values) -> dict[str, str]:
     if "APPS" not in problems and (message := problem_with_apps(values)):
         problems["APPS"] = message
     return problems
+
+
+# Tried first by the programs that look for computers to break into
+WELL_KNOWN = {"password", "passw0rd", "raspberry", "raspberrypi", "qwerty", "admin", "letmein", "welcome", "changeme", "secret", "test", "iloveyou"}
+
+
+def advice(values: Values) -> dict[str, str]:
+    """What you can choose, but may not want: setting name -> one or two sentences."""
+    password = values["FIRST_USER_PASS"].lower()
+    with_password = values["ENABLE_SSH"] == "1" and not (values["PUBKEY_ONLY_SSH"] == "1" and values["PUBKEY_SSH_FIRST_USER"])
+    if values["SHARE_IMAGE"] == "1" or not with_password or not password or problem_with("FIRST_USER_PASS", values["FIRST_USER_PASS"]):
+        return {}
+    word = password.strip("0123456789!.?-_ ")  # raspberry123
+    if len(password) >= 8 and word and len(set(password)) > 3 and not {password, word} & (WELL_KNOWN | {values["FIRST_USER_NAME"].lower(), values["TARGET_HOSTNAME"].lower()}):
+        return {}
+    more = "" if values["FAIL2BAN"] == "1" else f" It also helps to turn on “{SETTINGS['FAIL2BAN'].label}”."
+    return {"FIRST_USER_PASS": f"This password is easy to guess, and everyone on your network can try it because SSH is on. Four words that don't belong together are safer.{more}"}
 
 
 def chosen_apps(values: Values) -> list[str]:
@@ -408,6 +436,7 @@ def tidy(values: Values) -> None:
             values[name] = setting.default
     values["WPA_COUNTRY"] = values["WPA_COUNTRY"].upper()
     values["OS_VERSION"] = values["OS_VERSION"].lower()
+    values["PUBKEY_SSH_FIRST_USER"] = ", ".join(filter(None, map(str.strip, values["PUBKEY_SSH_FIRST_USER"].splitlines())))
 
 
 def parse(text: str) -> Loaded:
@@ -500,3 +529,10 @@ def region_defaults(country: str) -> Values:
         "LOCALE_DEFAULT": languages[0] if languages else "en_GB.UTF-8",
         "KEYBOARD_KEYMAP": usual_keyboard(country),
     }
+
+
+def for_country(values: Values, country: str) -> Values:
+    """What to change when you choose another country: only what still belongs to the one before, so nothing that you chose yourself."""
+    old = values["WPA_COUNTRY"]
+    before = region_defaults(old if old in countries() else SETTINGS["WPA_COUNTRY"].default)
+    return {name: value for name, value in region_defaults(country).items() if values[name] == before[name] or problem_with(name, values[name])}

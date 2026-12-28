@@ -11,7 +11,7 @@ const ENDINGS = { TARGET_HOSTNAME: ".local", BLANK_MINUTES: "minutes" };
 const NUMBERS = new Set(["BLANK_MINUTES", "FAN_PIN", "COMPRESSION_LEVEL"]);
 
 const id = (setting) => `field-${setting.name}`;
-const described = (setting) => `help-${setting.name} problem-${setting.name}`;
+const described = (setting) => `help-${setting.name} problem-${setting.name} advice-${setting.name}`;
 
 export function textField(setting, change) {
   const input = h("input", {
@@ -23,6 +23,19 @@ export function textField(setting, change) {
   return {
     node: ending ? h("div", { class: "with-ending" }, input, h("span", {}, ending)) : input,
     show: (value) => { if (input.value !== value) input.value = value; },
+  };
+}
+
+/** Public keys, each on its own line here. In config.env there is a comma between them. */
+export function keysField(setting, change) {
+  const area = h("textarea", {
+    id: id(setting), rows: "3", placeholder: setting.placeholder, "aria-describedby": described(setting), autocomplete: "off", autocapitalize: "none", spellcheck: "false",
+    oninput: () => change(setting.name, joined()),
+  });
+  const joined = () => area.value.split("\n").map((line) => line.trim()).filter(Boolean).join(", ");
+  return {
+    node: area,
+    show: (value) => { if (joined() !== value) area.value = value.replace(/[\s,;]+(?=(?:ssh|ecdsa|sk)-[a-z0-9@.-]+\s+(?:AAAA|[A-Za-z0-9+/]{16}))/g, "\n"); },
   };
 }
 

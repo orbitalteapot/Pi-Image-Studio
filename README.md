@@ -55,6 +55,8 @@ docker compose up
 
 **4. Write it to an SD card.** When the build is done, Studio shows what to do. The image is in the `output` folder, with the same guide in `START-HERE.html`.
 
+A new image never replaces an older one. A second one on the same day gets `-2` in its name. Each image has its own guide next to it, and a file that ends in `.info` with every package in it. **Images** at the top of Studio shows them all, and lets you delete the ones you don't need.
+
 > [!WARNING]
 > The image, `config.env` and the `setups` folder contain your passwords. Git ignores them, but don't share them. To make an image you can share, see [below](#make-an-image-for-other-people).
 
@@ -113,7 +115,7 @@ You always get the newest version, also when Raspberry Pi moves to a new one. Th
 - **Look**: desktop background, dark mode, a dock, and a dashboard that greets you when you log in.
 - **Network**: Wi-Fi, a fixed IP address, or a hotspot made by the Pi itself.
 - **Hardware**: I2C, SPI, serial port, fan, a turned screen and more.
-- **Security**: automatic updates, a firewall, SSH keys and blocking of repeated wrong passwords.
+- **Security**: automatic updates, a firewall, SSH keys (as many as you like) and blocking of repeated wrong passwords.
 
 <details>
 <summary><b>Good to know about some of the apps</b></summary>
@@ -201,7 +203,7 @@ Your settings are in `config.env`, which you can also edit yourself. Other setup
 <details>
 <summary><b>While building</b></summary>
 
-- **The build failed.** The message says why, and `output/build.log` has everything. Download errors are often temporary, so try again first: it continues after the last finished step.
+- **The build failed.** The message says why, and `output/build.log` has everything. Download errors are often temporary, so try again first: it continues after the last finished step. Does it look like a mistake in Pi Image Studio? Choose **Report this** in Studio. It opens GitHub with the details filled in, without your passwords, names and addresses.
 - **You want to start from scratch, or free up disk space.** `docker compose down --volumes` deletes the saved base system. Your settings and images are kept.
 - **"Permission denied" on Linux.** Put `sudo` in front: `sudo docker compose up`.
 - **"This computer can't run Raspberry Pi programs yet"** on Linux: run `sudo modprobe binfmt_misc`.
@@ -247,6 +249,8 @@ The container runs [pi-gen](https://github.com/RPi-Distro/pi-gen), the tool Rasp
 | [builder/piimage/apps.py](builder/piimage/apps.py), [builder/apps](builder/apps) | The apps and the starting points |
 | [builder/piimage/themes.py](builder/piimage/themes.py) | The boot animations |
 | [builder/piimage/first_start.py](builder/piimage/first_start.py) | Sets up an image for other people, on the Pi itself |
+| [builder/piimage/images.py](builder/piimage/images.py) | The names of finished images, and the page with all of them |
+| [builder/piimage/report.py](builder/piimage/report.py) | "Report this", and what is left out of it |
 | [builder/piimage/kernel.py](builder/piimage/kernel.py), [builder/kernel](builder/kernel) | Your own kernel. The menu uses the kernel's own code to read its options, so it works with new versions too |
 | [builder/studio](builder/studio) | The web page |
 | [desktop](desktop) | The app around it, made with Electron |

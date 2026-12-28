@@ -1,0 +1,11 @@
+name: An idea
+description: Something that would make this better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Tell what you want to do with your Pi. How it could look in Studio is welcome too.
+    validations:
+      required: true

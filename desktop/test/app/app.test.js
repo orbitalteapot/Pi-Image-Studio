@@ -91,6 +91,19 @@ test("Docker stops while Studio is being made", async (t) => {
   await it.title("Docker isn't running");
 });
 
+test("a guide opens in the browser, at the port that Studio really has", async (t) => {
+  const other = http.createServer().listen(8180, "127.0.0.1");
+  t.after(() => other.close());
+  const it = await open(t, { mode: "ready" });
+  const page = await it.studio();
+  await it.answer();
+  await page.evaluate(() => document.getElementById("guide").click());
+  const [link] = await until(async () => { const links = await it.links(); return links.length && links; });
+  assert.match(link, /^http:\/\/127\.0\.0\.1:\d+\/api\/images\/guide\?file=a\.img$/);
+  assert.notEqual(new URL(link).port, "8180");
+  assert.equal((await fetch(link)).status, 200);
+});
+
 test("shows Studio in the window, and closes it properly", async (t) => {
   const it = await open(t, { mode: "ready" });
   const page = await it.studio();

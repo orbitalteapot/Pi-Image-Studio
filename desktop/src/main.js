@@ -265,6 +265,7 @@ function onlyHere(webContents, isHere) {
 }
 
 function openLink(url) {
+  if (url.startsWith(`${ORIGIN}/`)) url = url.replace(ORIGIN, `http://127.0.0.1:${port}`); // Your browser doesn't know ORIGIN
   if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
 }
 
@@ -405,7 +406,7 @@ const actions = {
   "get-docker": () => openLink(dockerPage({ platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, distro: distro() }).url),
   "show-virtualisation": () => openLink("https://support.microsoft.com/windows/enable-virtualization-on-windows-c5578302-6e43-4b4c-a449-8ced115f58e1"),
   help: () => openLink(`${WEBSITE}#the-app-no-terminal-needed`),
-  report: () => openLink(`${WEBSITE}/issues`),
+  report: () => openLink(`${WEBSITE}/issues/new/choose`),
 
   async "start-docker"() {
     [startedDocker, startFailed] = [Date.now(), false];

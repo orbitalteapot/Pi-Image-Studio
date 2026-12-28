@@ -14,7 +14,7 @@ http.createServer((request, response) => {
   if (new URL(request.url, "http://studio").pathname !== "/api/build/events") {
     response.setHeader("Content-Type", "text/html");
     return response.end(`<!DOCTYPE html><title>Pi Image Studio</title><h1>Studio</h1>
-      <a id="local" href="/other">here</a> <a id="away" href="https://example.com/">away</a> <a id="blank" href="https://example.com/new" target="_blank">new</a>
+      <a id="local" href="/other">here</a> <a id="away" href="https://example.com/">away</a> <a id="blank" href="https://example.com/new" target="_blank">new</a> <a id="guide" href="api/images/guide?file=a.img" target="_blank">guide</a>
       <input id="name"><script>addEventListener("beforeunload", (e) => { if (document.getElementById("name").value) e.preventDefault(); });</script>`);
   }
   response.setHeader("Content-Type", "text/event-stream");

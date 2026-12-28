@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import build
+from . import build, images
 from .build import give_to_user
 
 FIRST_NAME = "My Pi"
@@ -228,6 +228,7 @@ def switch(project: Path, name: str, new: bool = False) -> None:
 
 def rename(project: Path, name: str, to: str) -> None:
     check_new(to, [other for other in all_names(project) if same(other) != same(name)])
+    images.rename_setup(project, find(name, all_names(project)) or name, to)
     if same(name) == same(in_use(project)):
         (project / "setups").mkdir(exist_ok=True)
         give_to_user(project, project / "setups")

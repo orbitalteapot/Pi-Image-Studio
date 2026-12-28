@@ -28,7 +28,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from PIL import Image, ImageOps
 
-from . import build, settings, setups
+from . import build, images, report, settings, setups
 from .apps import APPS, PRESETS
 from .build import BuildError, Stopped
 from .prepare import PICTURES as WALLPAPER_TYPES
@@ -42,6 +42,11 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset
                  ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
 
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
+POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+          "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# The guide of an image has its style and picture inside, and its links open anywhere. It can't do anything here
+GUIDE_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+                "sandbox allow-popups allow-popups-to-escape-sandbox")
 MAX_JSON = 256 * 1024
 MAX_OPTIONS = 2 * 1024 * 1024  # The complete .config of a kernel
 MAX_UPLOAD = 25 * 1024 * 1024
@@ -295,6 +300,9 @@ class Build:
         self.state = "idle"  # idle, running, done, failed, stopped
         self.uses_kernel = False
         self.setup = ""  # The one that was built
+        self.values: Values = {}
+        self.only = ""
+        self.pigen = ""  # The commit
         self.stopping = False
 
     def add(self, event: dict) -> None:
@@ -321,6 +329,7 @@ class Build:
             self.steps.clear()
             self.log.clear()
             self.state, self.stopping, self.uses_kernel = "running", False, values["KERNEL"] == "custom"
+            self.values, self.only, self.pigen = values, only, ""
             self.add({"type": "started", "values": public(values), "only": only})
             self.reader = threading.Thread(target=self.read, args=(self.process,), daemon=True)
             self.reader.start()
@@ -337,6 +346,8 @@ class Build:
                 if kind in ("done", "failed"):
                     result = event  # Told when the program has cleaned up, so a new build can start right away
                 elif kind in ("plan", "step", "log", "note"):
+                    if found := re.fullmatch("pi-gen ([0-9a-f]{40})", event.get("line", "")):
+                        self.pigen = found[1]
                     self.add(event)
         code = process.wait()
         if result and (result["type"] == "done" or not self.stopping):
@@ -352,6 +363,17 @@ class Build:
                 self.stopping = True
                 self.process.terminate()
                 self.add({"type": "stopping"})
+
+    def result(self) -> dict:
+        """What it said at the end, or nothing yet."""
+        with self.changed:
+            return self.steps[-1] if self.state in ("done", "failed") else {}
+
+    def forget(self) -> None:
+        with self.changed:
+            self.steps.clear()
+            self.log.clear()
+            self.state = "idle"
 
     def close(self, patience: float = 50) -> None:
         """compose.yaml gives us a minute to clean up."""
@@ -618,7 +640,7 @@ class Studio:
 
     def check(self, body: dict) -> dict:
         values = self.merge(body.get("values"))
-        return {"problems": self.problems(values), "summary": summary(values), "megabytes": estimate_size(values)}
+        return {"problems": self.problems(values), "advice": settings.advice(values), "summary": summary(values), "megabytes": estimate_size(values)}
 
     def save(self, body: dict) -> dict:
         with self.saving:
@@ -646,6 +668,32 @@ class Studio:
     def stop_build(self, _body: dict) -> dict:
         self.build.stop()
         return {"state": self.build.state}
+
+    def report(self, query: dict) -> dict:
+        """The address of a new issue on GitHub about the build that failed."""
+        if self.build.state != "failed":
+            raise Refused(404, "There is no failed build.")
+        failure, values = self.build.result(), self.build.values
+        lines = failure["log"] or [event["line"] for event in [*self.build.log][-25:]]
+        about = report.facts(values, self.project, self.build.pigen, self.build.only)
+        # Windows doesn't let the app open a longer address
+        return {"url": report.link(about, failure["message"], lines, report.cleaner(values, self.build.setup), 2000 if query.get("app") == "1" else 4000)}
+
+    def list_images(self, _query: dict) -> dict:
+        return {"images": images.describe(self.project)}
+
+    def delete_image(self, body: dict) -> dict:
+        if image := images.find(self.project, text_in(body, "file", needed=True)):  # Otherwise someone else was first
+            images.delete(self.project, image)
+            if self.build.result().get("image") == image.name:
+                self.build.forget()
+        return self.list_images({})
+
+    def guide(self, query: dict) -> bytes:
+        image = images.find(self.project, query.get("file", ""))
+        if not image or not (guide := images.beside(image, ".html")).is_file():
+            raise Refused(404, "This image has no guide.")
+        return guide.read_bytes()
 
     def list_setups(self) -> dict:
         return {"setup": setups.in_use(self.project), "setups": setups.all_names(self.project)}
@@ -844,16 +892,18 @@ def picture_width(query: dict) -> int:
 class Handler(BaseHTTPRequestHandler):
     studio: Studio
     protocol_version = "HTTP/1.1"
+    policy = POLICY
     server_version, sys_version = "PiImageStudio", ""
     timeout = 60
 
     PAGES = {"/": "index.html", **{f"/{file.name}": file.name for file in PAGES.glob("*") if file.suffix in CONTENT_TYPES}}
     READ = {"/api/start": Studio.start, "/api/region": Studio.region, "/api/os-versions": Studio.os_versions,
+            "/api/build/report": Studio.report, "/api/images": Studio.list_images,
             "/api/kernel/versions": Studio.kernel_versions, "/api/kernel/models": Studio.kernel_models, "/api/kernel/state": Studio.kernel_state,
             "/api/kernel/page": Studio.kernel_page, "/api/kernel/search": Studio.kernel_search, "/api/kernel/chosen": Studio.kernel_chosen,
             "/api/kernel/help": Studio.kernel_help, "/api/kernel/quick": Studio.kernel_quick, "/api/kernel/export": Studio.kernel_export}
     DRAW = {"/api/preview.webp": Studio.preview, "/api/wallpaper.jpg": Studio.wallpaper}
-    CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build,
+    CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build, "/api/images/delete": Studio.delete_image,
               "/api/setups/open": Studio.open_setup, "/api/setups/rename": Studio.rename_setup, "/api/setups/delete": Studio.delete_setup,
               "/api/kernel/open": Studio.open_kernel, "/api/kernel/close": Studio.close_kernel, "/api/kernel/set": Studio.set_option,
               "/api/kernel/reset": Studio.reset_options, "/api/kernel/quick": Studio.set_quick, "/api/kernel/load": Studio.load_options}
@@ -868,6 +918,7 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(self.delete)
 
     def answer(self, route: Callable[[str], None]) -> None:
+        self.policy = POLICY
         try:
             address = urlsplit(self.path)
             self.query = dict(parse_qsl(address.query, keep_blank_values=True))
@@ -913,6 +964,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, kind, picture)
             else:
                 self.close_connection = True
+        elif path == "/api/images/guide":
+            guide = self.studio.guide(self.query)
+            self.policy = GUIDE_POLICY
+            self.send(200, CONTENT_TYPES[".html"], guide)
         elif path == "/api/build/events":
             self.send_events()
         else:
@@ -927,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(400, "This isn't JSON.") from None
             if not isinstance(body, dict):
                 raise Refused(400, "This isn't a JSON object.")
-            with self.studio.page_shows(self.shown_setup() if path != "/api/stop" else None):
+            with self.studio.page_shows(self.shown_setup() if path not in ("/api/stop", "/api/images/delete") else None):
                 answer = self.CHANGE[path](self.studio, body)
             self.send_json(answer)
         elif kind in PICTURES and kind != path:
@@ -1002,8 +1057,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def end_headers(self) -> None:
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
-                                                    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", self.policy)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")

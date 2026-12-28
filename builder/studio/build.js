@@ -15,6 +15,10 @@ let log, bar, percent, left, list, title, noteList, stopButton, tellMe;
 export const kodiStarts = (values) => values.IMAGE_TYPE === "lite" && values.APPS.split(/[ ,]+/).includes("kodi");
 export const isRunning = () => state === "running";
 export const isOnlyKernel = () => onlyKernel;
+/** The image was deleted, so there is nothing to show any more. */
+export function forget(file) {
+  if (state === "done" && result.image === file) onState(state = "idle");
+}
 export const progressText = () => `${Math.floor(progress().done * 100)}%`;
 
 /** startAgain(only) saves the settings and starts the build. */
@@ -209,8 +213,20 @@ function problemPage() {
     last && h("pre", { class: "last-lines", tabindex: "0", "aria-label": "The last lines of the log" }, last),
     last && h("p", { class: "lead" }, !yours && "Trying again often helps, because downloads sometimes fail. ", "The complete log is in ", h("code", {}, "output/build.log"), "."),
     h("div", { class: "buttons" }, again, back),
+    reportLink(),
     log.childNodes.length > 0 && logDetails(),
   ].filter(Boolean);
+}
+
+/** Only Studio's server knows your passwords, so it makes the text without them. */
+function reportLink() {
+  const line = h("p", { class: "lead", hidden: true });
+  api(`api/build/report?app=${inApp ? 1 : 0}`).then(({ url }) => {
+    line.append("Is this a mistake in Pi Image Studio? ", h("a", { href: url, target: "_blank", rel: "noreferrer" }, "Report this"),
+      ". That opens GitHub with the details filled in. Your passwords, names and addresses are left out, and you can read everything before you send it.");
+    line.hidden = false;
+  }, () => {});
+  return line;
 }
 
 function copyable(text) {
@@ -304,7 +320,7 @@ function donePage() {
       app.link && h("a", { href: fill(app.link), target: "_blank", rel: "noreferrer" }, fill(app.link)),
       !app.link && !app.usage && h("span", {}, app.desktop ? "In the menu of the desktop" : app.description),
       app.usage && (isCommand(app.usage) ? h("span", {}, copyable(fill(app.usage))) : h("span", {}, fill(app.usage)))))) : null,
-    h("div", { class: "buttons" }, h("a", { class: "button secondary", href: "#settings" }, "Back to the settings")),
+    h("div", { class: "buttons" }, h("a", { class: "button secondary", href: "#settings" }, "Back to the settings"), h("a", { class: "button quiet", href: "#images" }, "Your images")),
   ].filter(Boolean);
 }
 
