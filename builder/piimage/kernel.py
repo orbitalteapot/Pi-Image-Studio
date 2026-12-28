@@ -295,9 +295,9 @@ def targets(arch: str, version: str = "newest", pigen: str = "newest") -> list[T
     return [Target(key, MODELS.get((arch, key), f"Kernel {key}"), arch) for key in dict.fromkeys(keys)]
 
 
-def models(arch: str, version: str = "newest") -> list[dict[str, str]]:
+def models(arch: str, version: str = "newest", pigen: str = "newest") -> list[dict[str, str]]:
     """version is that of Raspberry Pi OS. An older one can have other models."""
-    return [{"key": target.key, "label": target.label} for target in targets(arch, version)]
+    return [{"key": target.key, "label": target.label} for target in targets(arch, version, pigen)]
 
 
 def every_target(values: Values) -> list[Target]:

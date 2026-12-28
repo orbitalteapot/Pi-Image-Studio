@@ -772,7 +772,7 @@ class Studio:
     # The kernel. A menu number tells which kernel's options a page shows
 
     def os_versions(self, query: dict) -> dict:
-        return build.os_versions(given_model(query))
+        return build.os_versions(given_setting(query, "arch", "ARCH"))
 
     def kernel_versions(self, query: dict) -> dict:
         source = query.get("source") or settings.KERNEL_SOURCE
@@ -782,8 +782,9 @@ class Studio:
             return engine().versions(source)
 
     def kernel_models(self, query: dict) -> dict:
+        asked = [given_setting(query, *names) for names in (("arch", "ARCH"), ("version", "OS_VERSION"), ("pigen", "PIGEN_VERSION"))]
         with explained():
-            return {"models": engine().models(given_model(query))}
+            return {"models": engine().models(*asked)}
 
     def kernel_state(self, _query: dict) -> dict:
         patches = sorted(path.name for path in self.kernel.file.parent.glob("*.patch"))
@@ -903,10 +904,10 @@ def text_in(body: dict, key: str, needed: bool = False) -> str | None:
     return value
 
 
-def given_model(query: dict) -> str:
-    if problem := settings.problem_with("ARCH", arch := query.get("arch") or SETTINGS["ARCH"].default):
-        raise Refused(400, f"arch {problem}.")
-    return arch
+def given_setting(query: dict, key: str, name: str) -> str:
+    if problem := settings.problem_with(name, value := query.get(key) or SETTINGS[name].default):
+        raise Refused(400, f"{key} {problem}.")
+    return value
 
 
 @contextmanager

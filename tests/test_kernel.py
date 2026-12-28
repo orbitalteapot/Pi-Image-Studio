@@ -174,6 +174,7 @@ class Models(KernelTest):
         for changed, last in (({}, "2812"), ({"OS_VERSION": "forky"}, "2812"), ({"OS_VERSION": "trixie"}, "2712"), ({"PIGEN_VERSION": "tested"}, "2712")):
             with self.subTest(changed):
                 self.assertEqual([target.key for target in kernel.chosen_targets(values(**changed))], ["v8", last])
+                self.assertEqual(kernel.models("arm64", *(values(**changed)[name] for name in ("OS_VERSION", "PIGEN_VERSION")))[-1]["key"], last)
                 pigen, _ = self.choose(**changed)
                 self.assertIn(last, (pigen / "stage0/02-firmware/01-packages").read_text())
 
