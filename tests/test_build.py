@@ -271,6 +271,21 @@ class Building(ProjectTest):
             (self.work / "os-versions-arm64.json").unlink()
             self.assertEqual(build.os_versions("arm64"), {"newest": "trixie", "older": [], "fresh": False})
 
+    def test_a_package_that_does_not_exist(self):
+        (self.project / "customize/packages.txt").write_text("htop\nhtpo\n")
+        with mock.patch.object(build.packages, "available", return_value={"vim", "htop"}) as available:
+            with self.assertRaisesRegex(build.BuildError, r'"htpo" in Raspberry Pi OS trixie. Did you mean "htop"\? Change it in customize/packages.txt. .*"vmi".*EXTRA_PACKAGES'):
+                self.build(EXTRA_PACKAGES="vmi")
+            self.assertEqual([step["key"] for step in self.of("step")], ["prepare"])  # Before the long part
+            available.return_value = None  # Without internet it goes on as before, and only asks once
+            available.reset_mock()
+            self.build(EXTRA_PACKAGES="vmi")
+            self.assertEqual(available.call_count, 1)
+            (self.project / "customize/packages.txt").unlink()
+            available.reset_mock()
+            self.build()
+            available.assert_not_called()
+
     def test_real_pigen_says_what_it_makes(self):
         if not Path("/pi-gen").is_dir():
             self.skipTest("Only in the container")

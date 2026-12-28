@@ -167,6 +167,10 @@ class SettingsTest(StudioTest):
             answer = self.json("POST", "/api/check", {"values": values(WPA_ESSID="Home", WPA_PASSWORD=password)})
             self.assertIn({"label": "Network", "value": network}, answer["summary"])
 
+    def test_summary_of_your_extras(self):
+        answer = self.json("POST", "/api/check", {"values": values(EXTRA_PACKAGES="git,vim", EXTRA_CONFIG="# Camera; dtoverlay=imx219")})
+        self.assertEqual(answer["summary"][-2:], [{"label": "Extra packages", "value": "git vim"}, {"label": "config.txt", "value": "1 line of your own"}])
+
     def test_summary_of_an_image_for_other_people(self):
         answer = self.json("POST", "/api/check", {"values": values(SHARE_IMAGE="1", FIRST_USER_PASS="", WPA_ESSID="Home")})
         self.assertEqual(answer["problems"], {})

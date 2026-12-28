@@ -72,6 +72,9 @@ class Checking(unittest.TestCase):
             ("WPA_COUNTRY", "NO"), ("TIMEZONE_DEFAULT", "America/Argentina/Buenos_Aires"), ("LOCALE_DEFAULT", "nb_NO.UTF-8"),
             ("KEYBOARD_KEYMAP", "no"), ("PUBKEY_SSH_FIRST_USER", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me@laptop"),
             ("KIOSK_URL", "https://example.com/a?b=1&c=$d#e"), ("STATIC_IP", "192.168.1.50/24"), ("STATIC_DNS", "1.1.1.1, 9.9.9.9"),
+            ("EXTRA_PACKAGES", "git, g++  libc6:armhf vim=2:9.1-1~x"),
+            ("EXTRA_CONFIG", "# Camera; dtoverlay=imx219,rotation=0;[pi5]; hdmi_cvt:1=800 480 60; gpio=17=op,dh;dtoverlay=;"),
+            ("EXTRA_CONFIG", "[boot_partition=1];[gpio4=1];include more.txt;initramfs my.img followkernel;# " + "x" * 99),
         ):
             self.assertIsNone(settings.problem_with(name, value), f"{name}={value}")
 
@@ -84,6 +87,9 @@ class Checking(unittest.TestCase):
             ("PUBKEY_SSH_FIRST_USER", "ssh-ed25519 AAAA $(id)"), ("SPLASH_COLOR", "red"), ("KIOSK_URL", 'https://x/"; id'), ("KIOSK_URL", "example.com"),
             ("KIOSK_URL", "https://example.com/"), ("WPA_ESSID", "Home\u2028"), ("FIRST_USER_PASS", "\x1cpass"),
             ("APPS", "docker nothing"), ("FIRST_USER_PASS", "two\nlines"), ("FIRST_USER_PASS", "x" * 257), ("STATIC_IP", "192.168.1.50"),
+            ("EXTRA_PACKAGES", "git Vim"), ("EXTRA_PACKAGES", "git; id"), ("EXTRA_PACKAGES", "--yes"), ("EXTRA_PACKAGES", "$(id)"),
+            ("EXTRA_CONFIG", "imx219"), ("EXTRA_CONFIG", "dtoverlay imx219"), ("EXTRA_CONFIG", "dtoverlay = imx219"), ("EXTRA_CONFIG", "[pi5"),
+            ("EXTRA_CONFIG", "a=1\nb=2"), ("EXTRA_CONFIG", "a=\x1b[0m"), ("EXTRA_CONFIG", "a=1;dtoverlay=" + "x" * 89),
         ):
             self.assertIsNotNone(settings.problem_with(name, value), f"{name}={value}")
 

@@ -1,5 +1,5 @@
 #!/bin/bash -e
-# Your own files and scripts from the customize folder. They come last, so they win.
+# Your own files and scripts from the customize folder, and your lines for config.txt. They come last, so they win.
 source ../functions.sh
 
 if [ -d "${CUSTOMIZE_DIR}/files" ]; then
@@ -23,6 +23,16 @@ if [ -f "${PREPARED_DIR}/first-boot.sh" ]; then
 	on_chroot <<- EOF
 		systemctl enable pi-image-first-boot.service
 	EOF
+fi
+
+if [ -f "${PREPARED_DIR}/config-lines" ]; then
+	cat "${PREPARED_DIR}/config-lines" >> "${CONFIG_TXT}"
+	OVERLAYS="${ROOTFS_DIR}/boot/firmware/overlays"
+	sed -nE 's/^dtoverlay=([^,:]+).*/\1/p' "${PREPARED_DIR}/config-lines" | while read -r NAME; do
+		# overlay_map has the ones with another name on some models
+		[ -f "${OVERLAYS}/${NAME}.dtbo" ] || grep -qsaF "${NAME}" "${OVERLAYS}/overlay_map.dtb" ||
+			log "Note: There is no overlay called ${NAME} in this image, so the Pi skips dtoverlay=${NAME}. Check the spelling in your extra lines for config.txt."
+	done
 fi
 
 if [ -f "${PREPARED_DIR}/setup.sh" ]; then

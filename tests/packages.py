@@ -15,11 +15,12 @@ from piimage.prepare import FEATURES
 
 
 def missing(arch: str) -> list[str]:
-    release = build.release_of(build.tested_pigen(arch)[0])
+    pigen, _ = build.tested_pigen(arch)
+    release = build.release_of(pigen)
     if not release:
         return [f"pi-gen for {arch} doesn't say which version of Debian it makes, or in another way than release_of() in build.py expects."]
     with tempfile.TemporaryDirectory() as folder:
-        known = packages.available(release, arch, values()["APT_PROXY"], Path(folder))
+        known = packages.available(pigen, release, arch, values()["APT_PROXY"], Path(folder))
     if known is None:
         return [f"Couldn't download the list of packages of {release} for {arch}."]
     print(f"{release}, {arch}: {len(known)} packages")

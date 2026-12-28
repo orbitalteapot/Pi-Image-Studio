@@ -148,6 +148,22 @@ class Everything(ProjectTest):
         self.make(APPS="git kodi", FIREWALL="1", KIOSK_URL="")
         self.assertEqual(self.read("packages-lean").split(), ["plymouth", "plymouth-label", "ufw", "unattended-upgrades", "git", "gh"])
         self.assertEqual(self.read("packages-full").split(), ["kodi", "vim", "git"])
+        self.make(APPS="git", EXTRA_PACKAGES="htop, vim=2:9.1")
+        self.assertEqual(self.read("packages-full").split(), ["vim", "git", "htop", "vim=2:9.1"])
+
+    def test_lines_for_config_txt(self):
+        self.assertNotIn("config-lines", self.make())
+        self.make(EXTRA_CONFIG="dtoverlay=imx219;[pi5] ; dtoverlay=nothing-like-this,x=1;")
+        boot = self.temporary / "pi/boot/firmware"
+        (boot / "overlays").mkdir(parents=True)
+        (boot / "overlays/imx219.dtbo").touch()
+        (boot / "config.txt").write_text("[all]\n# Your settings\n[pi5]\ndtparam=pciex1_gen=3")
+        result = subprocess.run(["bash", "-c", 'log() { echo "$1"; }; export -f log; exec bash -e 00-run.sh'], cwd=ROOT / "builder/stage-custom/04-yours", check=True, capture_output=True, text=True,
+                                env={"PATH": "/usr/bin:/bin", "ROOTFS_DIR": str(self.temporary / "pi"), "PREPARED_DIR": str(self.out), "CUSTOMIZE_DIR": str(self.project / "nothing")})
+        self.assertEqual((boot / "config.txt").read_text(), "[all]\n# Your settings\n[pi5]\ndtparam=pciex1_gen=3\n"
+                                                            "[all]\n# Your own lines\ndtoverlay=imx219\n[pi5]\ndtoverlay=nothing-like-this,x=1\n[all]\n")
+        self.assertEqual(result.stdout.count("Note:"), 1)
+        self.assertIn("no overlay called nothing-like-this", result.stdout)
 
     def test_look(self):
         files = self.make(WELCOME_TEXT="Hello", IMAGE_TYPE="desktop")

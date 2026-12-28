@@ -15,7 +15,7 @@ from PIL import Image, ImageOps
 from .apps import APPS
 from .first_start import form
 from .rules import network_file, wifi_name, wifi_password
-from .settings import SETTINGS, Values, chosen_apps, is_used, split_list
+from .settings import PACKAGE, SETTINGS, Values, chosen_apps, is_used, split_lines, split_list
 from .splash import Splash, find_file, kiosk_still, wallpaper
 from .themes import THEMES
 
@@ -61,10 +61,16 @@ def package_list(path: Path) -> list[str]:
     text = read_text(path).decode("utf-8", "replace")
     names = " ".join(line.split("#")[0] for line in text.splitlines()).split()
     for name in names:
-        if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?([=/][A-Za-z0-9.+:~-]+)?", name):
+        if not re.fullmatch(PACKAGE, name):
             raise ProjectError(f'"{name}" in customize/packages.txt isn\'t a package name. Write one name per line, '
                                "in small letters, such as python3-pip. You can search on https://packages.debian.org")
     return names
+
+
+def own_packages(values: Values, project: Path) -> dict[str, str]:
+    """The packages that the user asks for, and where they are written."""
+    label = SETTINGS["EXTRA_PACKAGES"].label
+    return dict.fromkeys(package_list(project / "customize/packages.txt"), "customize/packages.txt") | dict.fromkeys(split_list(values["EXTRA_PACKAGES"]), f"{label} (EXTRA_PACKAGES)")
 
 
 def script(path: Path) -> bytes | None:
@@ -317,10 +323,13 @@ def prepare(values: Values, project: Path, out: Path) -> None:
     lean = [name for is_on, names in FEATURES if is_on(values) for name in names.split()]
     lean += [name for key in apps if not APPS[key].recommends for name in APPS[key].packages]
     full = [name for key in apps if APPS[key].recommends for name in APPS[key].packages]
-    full += package_list(customize / "packages.txt")
+    full += own_packages(values, project)
     write(out / "packages-lean", " ".join(dict.fromkeys(lean)) + "\n")
     write(out / "packages-full", " ".join(dict.fromkeys(full)) + "\n")
 
+    if lines := split_lines(values["EXTRA_CONFIG"]):
+        # The first [all] ends what is only for one model, the last one does that for what comes later
+        write(out / "config-lines", "\n".join(["", "[all]", "# Your own lines", *lines, "[all]", ""]))
     for name in ("setup.sh", "first-boot.sh"):
         if content := script(customize / name):
             write(out / name, content)

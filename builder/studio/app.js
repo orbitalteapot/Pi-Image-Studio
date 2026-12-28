@@ -19,6 +19,13 @@ const PAGE_HELP = {
   OS_VERSION: "The newest is best for almost everyone. An older one is for programs that don't work on it yet",
   KERNEL_VERSION: "Recommended is what Raspberry Pi uses now, also when there is a new one",
   KERNEL_MODELS: "Every model takes its own time to build",
+  EXTRA_PACKAGES: "Programs from Debian and Raspberry Pi. You can search on packages.debian.org. Studio looks if they exist before it builds",
+  EXTRA_CONFIG: "Many HATs, cameras and screens need one. Their manual says which. One on each line",
+};
+const MORE_EXTRAS = {
+  "customize/files": "is copied to the same place on the Pi",
+  "customize/setup.sh": "has commands that run while the image is built",
+  "customize/first-boot.sh": "has commands that run once on the Pi, the first time it has internet",
 };
 const lastBuild = () => ({ done: `Show your finished ${build.isOnlyKernel() ? "kernel" : "image"}`, failed: "Show why the build failed" })[data.build.state] ?? "";
 const CARDS = [8, 16, 32, 64, 128];
@@ -128,7 +135,7 @@ function showProblems() {
     const line = row.querySelector(".problem");
     if (line.textContent !== message) line.textContent = message;
     row.classList.toggle("wrong", Boolean(message));
-    row.querySelector("input")?.setAttribute("aria-invalid", Boolean(message));
+    row.querySelector("input, textarea")?.setAttribute("aria-invalid", Boolean(message));
   }
   const names = Object.keys(problems);
   $("problems").replaceChildren(...names.map((name) => h("button", { type: "button", onclick: () => jumpTo(name) },
@@ -154,7 +161,7 @@ function jumpTo(name) {
   // Pictures and apps can be taller than the window. Then go to the app that can't stay, or to the message
   const wrong = row.querySelector(".unavailable input:checked");
   (wrong ?? (row.offsetHeight > innerHeight / 2 ? row.querySelector(".problem") : row)).scrollIntoView({ block: "center" });
-  const input = wrong ?? row.querySelector("input:checked:enabled") ?? row.querySelector("input:not([type=file]):enabled") ?? row;
+  const input = wrong ?? row.querySelector("input:checked:enabled") ?? row.querySelector("input:not([type=file]):enabled, textarea") ?? row;
   input.focus({ preventScroll: true });
   if (input.type === "text") input.select();
 }
@@ -370,6 +377,8 @@ function makeControl(setting) {
     bool: () => field.switchField(setting, change),
     choice: () => field.choiceField(setting, change),
     colour: () => field.colourField(setting, change),
+    words: () => field.boxField(setting, change),
+    lines: () => field.boxField(setting, change),
     secret: () => field.secretField(setting, change, () => data.saved_secrets.includes(setting.name), setting.name !== "FIRST_USER_PASS"),
   };
   return (byName[setting.name] ?? byKind[setting.kind] ?? (() => field.textField(setting, change)))();
@@ -380,7 +389,7 @@ function renderSetting(setting, group) {
   const searched = control.node.className === "search"; // Then "Two-letter code" and the like don't help
   const wide = setting.kind === "list" || ["cards", "themes"].includes(control.node.className) || ["SPLASH", "WALLPAPER"].includes(setting.name);
   const long = setting.kind === "choice" && setting.options.map((option) => option.label).join("").length > 26;
-  const single = ["text", "secret", "bool", "colour"].includes(setting.kind) && !control.node.hasAttribute("role");
+  const single = ["text", "words", "lines", "secret", "bool", "colour"].includes(setting.kind) && !control.node.hasAttribute("role");
   const row = h("div", { class: `row ${wide || long ? "wide" : ""} ${setting.kind === "bool" ? "on-off" : ""}`, id: `row-${setting.name}` },
     h("div", { class: "about" },
       setting.kind === "list" ? null : h(single ? "label" : "span", { class: "label", id: `label-${setting.name}`, for: single ? `field-${setting.name}` : null }, setting.label),
@@ -427,6 +436,8 @@ function renderSections() {
       h("h2", { id: `title-${group.key}` }, group.label), h("p", { class: "lead", id: `lead-${group.key}` }, SECTION_NOTES[group.key] ?? group.help),
       rows,
       group.key === "kernel" && (ownKernel = kernelPanel({ values: () => values, build: () => buildImage("kernel"), isBusy: build.isRunning })).node,
+      group.key === "extras" && h("div", { class: "good-to-know" }, "Your own files and commands go in the project folder. All your setups use them:",
+        h("ul", {}, ...Object.entries(MORE_EXTRAS).map(([name, text]) => h("li", {}, h("code", {}, name), ` ${text}`)))),
       advanced.length ? folded : null);
     if (group.key === "kernel") refreshers.push(ownKernel.show);
     if (group.key in SHARED_NOTES) refreshers.push(() => {

@@ -197,7 +197,7 @@ section:last-child { min-height: calc(100vh - 240px); } /* So that the last ones
 #row-APPS { padding: 0; border: 0; }
 #row-APPS .about { display: none; }
 
-input[type="text"], input[type="password"], select {
+input[type="text"], input[type="password"], textarea, select {
   width: 100%;
   min-width: 0;
   font: inherit;
@@ -207,9 +207,11 @@ input[type="text"], input[type="password"], select {
   border-radius: 7px;
   padding: 8px 11px;
 }
-input::placeholder { color: var(--soft); opacity: 0.85; }
-input:focus-visible { outline-offset: -1px; }
-.wrong input[type="text"], .wrong input[type="password"] { border-color: var(--wrong); }
+textarea { display: block; resize: vertical; line-height: 1.5; }
+textarea.code { white-space: pre; overflow-x: auto; }
+input::placeholder, textarea::placeholder { color: var(--soft); opacity: 0.85; }
+input:focus-visible, textarea:focus-visible { outline-offset: -1px; }
+.wrong input[type="text"], .wrong input[type="password"], .wrong textarea { border-color: var(--wrong); }
 
 select { appearance: none; padding-right: 32px; text-overflow: ellipsis; cursor: pointer; background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237f8890' stroke-width='1.8'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 9px center / 16px; }
 select:focus-visible { outline-offset: -1px; }

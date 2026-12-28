@@ -109,6 +109,7 @@ def summary(values: Values) -> list[dict]:
         key, key_only = values["PUBKEY_SSH_FIRST_USER"], values["PUBKEY_ONLY_SSH"] == "1"
         access = "SSH with " + ("key only" if key_only else "password or key" if key else "password")
     apps = [APPS[key].label for key in settings.chosen_apps({"APPS": values["APPS"]})] if not settings.check_apps(values["APPS"]) else []
+    in_config = sum(not line.startswith("#") for line in settings.split_lines(values["EXTRA_CONFIG"]))
     lines = [
         ("System", chosen("IMAGE_TYPE") + ("" if values["OS_VERSION"] == "newest" else f", {values['OS_VERSION']}")),
         ("Works on", chosen("ARCH")),
@@ -121,6 +122,8 @@ def summary(values: Values) -> list[dict]:
         ("Kernel", "" if values["KERNEL"] == "standard" else "Your own, " + ("Raspberry Pi's current version" if values["KERNEL_VERSION"] == "recommended" else values["KERNEL_VERSION"])),
         ("Kiosk", re.sub(r"^https?://", "", values["KIOSK_URL"])),
         ("Apps", ", ".join(apps) or "None"),
+        ("Extra packages", " ".join(settings.split_list(values["EXTRA_PACKAGES"]))),
+        ("config.txt", f"{in_config} line{'s' * (in_config > 1)} of your own" if in_config else ""),
     ]
     return [{"label": label, "value": value} for label, value in lines if value]
 
