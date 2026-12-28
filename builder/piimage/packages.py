@@ -12,7 +12,7 @@ import re
 import time
 import urllib.request
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from difflib import get_close_matches
 from functools import partial
@@ -29,6 +29,7 @@ DAY = 24 * 3600
 OTHER = {"arm64": "armhf", "armhf": "arm64"}
 # Where another package has the same thing in some versions
 SAME = {"docker-cli": "docker.io", "systemd-zram-generator": "rpi-swap"}
+NEEDED = {"docker-compose", "chromium"}  # Besides the first package of an app or a feature
 DESKTOP = "rpd-wayland-core"  # What desktop.sh knows how to change
 
 
@@ -129,24 +130,29 @@ def check_own(wanted: dict[str, str], arch: str, release: str, names: Callable[[
         raise Missing(" ".join(problems))
 
 
-def is_there(name: str, known: set[str]) -> bool:
-    return name in known or SAME.get(name) in known
+def lacking(names: Sequence[str], known: set[str]) -> tuple[list[str], str]:
+    """What isn't there, and the one that it can't work without."""
+    missing = [name for name in names if name not in known and SAME.get(name) not in known]
+    return missing, next((name for name in missing if name == names[0] or name in NEEDED), "")
 
 
 def fit(values: Values, apps: list[str], release: str, known: set[str], prepared: Path) -> list[str]:
     """Leaves out what this version doesn't have, and returns what to tell about that. Raises Missing when
-    something can't work without it. The first package of an app or a feature is the thing itself."""
+    something can't work without it."""
     system = f"Raspberry Pi OS {release}"
     notes = []
     for key in apps:
-        missing = [name for name in APPS[key].packages if not is_there(name, known)]
-        if missing and missing[0] == APPS[key].packages[0]:
+        missing, needed = lacking(APPS[key].packages, known)
+        if needed:
             raise Missing(f"{APPS[key].label} isn't available for {system}. Remove it from your apps, or choose another version of Raspberry Pi OS.")
         if missing:
             notes.append(f"{system} doesn't have {', '.join(missing)}, so {APPS[key].label} comes without that.")
-    for is_on, names in FEATURES:
-        if is_on(values) and not is_there(names.split()[0], known):
-            raise Missing(f"{system} doesn't have the package {names.split()[0]}, which one of your settings needs. Choose another version of Raspberry Pi OS.")
+    for names in (names.split() for is_on, names in FEATURES if is_on(values)):
+        missing, needed = lacking(names, known)
+        if needed:
+            raise Missing(f"{system} doesn't have the package {needed}, which one of your settings needs. Choose another version of Raspberry Pi OS.")
+        if missing:
+            notes.append(f"{system} doesn't have {', '.join(missing)}, which one of your settings uses. It may not work completely.")
     if values["IMAGE_TYPE"] != "lite" and DESKTOP not in known:
         notes.append(f"The desktop of {system} is made in another way, so it keeps Raspberry Pi's own look. Your background, colours and taskbar are not used.")
 

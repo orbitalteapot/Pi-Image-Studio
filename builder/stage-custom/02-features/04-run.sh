@@ -20,10 +20,11 @@ if [ -f "${PREPARED_DIR}/connect.key" ]; then
 fi
 
 if [ "${AUTO_UPDATES}" = 1 ]; then
-	# Debian's own security updates are on already. These are the packages from Raspberry Pi.
+	# Debian's own security updates are on already. These are the packages from Raspberry Pi, by the place
+	# they come from: the name that it gives itself isn't the same in every version.
 	cat > "${ROOTFS_DIR}/etc/apt/apt.conf.d/52pi-image-updates" <<- 'EOF'
 		Unattended-Upgrade::Origins-Pattern {
-			"origin=Raspberry Pi Foundation,codename=${distro_codename}";
+			"site=archive.raspberrypi.com,codename=${distro_codename}";
 			"origin=Raspbian,codename=${distro_codename}";
 		};
 		Unattended-Upgrade::Remove-Unused-Dependencies "true";

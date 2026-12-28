@@ -227,6 +227,8 @@ def newest_pigen(arch: str, version: str = "newest") -> tuple[Path, str]:
     branch = pigen_branch("newest", arch)
     found = download_pigen(WORK / "pi-gen" / arch, branch, heads[branch])
     if version not in ("newest", release_of(found[0])):  # The newest one gets a branch with its name when there is a newer one
+        if version == release_of(tested_pigen(arch)[0]):  # But that can take weeks
+            return tested_pigen(arch)
         known = os_versions(arch)
         others = "".join(f", or {name}" for name in known["older"])
         raise BuildError(f'Raspberry Pi has no version of Raspberry Pi OS called "{version}" that can be built. Choose newest, which is {known["newest"]} now{others}.')
@@ -245,7 +247,9 @@ def choose_pigen(values: Values, emit: Emit) -> tuple[Path, str]:
     try:
         return newest_pigen(arch, version)
     except (OSError, subprocess.SubprocessError):
-        pass
+        note, problem = "Couldn't ask GitHub for the newest pi-gen", "Couldn't reach GitHub, which has what is needed to build Raspberry Pi OS {}. Check your internet connection and try again."
+    except LookupError:  # The branch is gone
+        note, problem = "Raspberry Pi keeps the newest pi-gen in another place now", "Raspberry Pi keeps what is needed to build Raspberry Pi OS {} in another place now. Download the newest version of this project."
     for folder in (WORK / "pi-gen" / f"{version}-{arch}", WORK / "pi-gen" / arch, tested[0]):
         if folder == tested[0]:
             last, which = tested, "that came with this project"
@@ -254,16 +258,17 @@ def choose_pigen(values: Values, emit: Emit) -> tuple[Path, str]:
         else:
             continue
         if version in ("newest", release_of(folder)):
-            emit({"type": "note", "text": f"Couldn't ask GitHub for the newest pi-gen, so this image uses the version {which}."})
+            emit({"type": "note", "text": f"{note}, so this image uses the version {which}."})
             return last
-    raise BuildError(f"Couldn't reach GitHub, which has what is needed to build Raspberry Pi OS {version}. Check your internet connection and try again.")
+    raise BuildError(problem.format(version))
 
 
 def os_versions(arch: str) -> dict:
     """The versions of Raspberry Pi OS that can be built: {"newest": "trixie", "older": ["bookworm"], "fresh": True}.
     fresh is False when GitHub can't be reached, and this is what it said the last time."""
     memory = WORK / f"os-versions-{arch}.json"
-    saved = {"commit": "", "newest": release_of(tested_pigen(arch)[0]), "older": []}
+    tested = release_of(tested_pigen(arch)[0])  # Can always be built
+    saved = {"commit": "", "newest": tested, "older": []}
     with suppress(OSError, ValueError):
         saved |= json.loads(memory.read_text())
     try:
@@ -276,7 +281,7 @@ def os_versions(arch: str) -> dict:
             # Not in the folder of the builds, because one may be running
             with tempfile.TemporaryDirectory() as folder:
                 saved["newest"] = release_of(download_pigen(Path(folder) / "pi-gen", branch, heads[branch])[0])
-        older = [name for name in first if pigen_branch(name, arch) in heads and name not in TOO_OLD and name != saved["newest"]]
+        older = [name for name in first if (name == tested or pigen_branch(name, arch) in heads) and name not in TOO_OLD and name != saved["newest"]]
         saved |= {"commit": heads[branch], "older": sorted(older, key=first.get, reverse=True)}
         memory.write_text(json.dumps(saved))
         fresh = True
@@ -586,15 +591,15 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
 
     steps = Steps(values, base.finished, emit, kernels.steps if kernels else {})
     steps.begin("prepare")
-    base.clean()
+    prepare(values, project, PREPARED)
+    make_ready(pigen, values["APT_PROXY"])
+    check_release(values, project, pigen, emit)
+    base.clean()  # Not before, because a build that can't start shouldn't cost you the system that is ready
     if base.finished < STAGES[kind]:
         free = shutil.disk_usage(WORK).free // 1024**3
         if free < GIGABYTES[kind]:
             emit({"type": "note", "text": f"Docker has {free} GB of free disk space. This image may need about {GIGABYTES[kind]} GB."})
     shutil.rmtree(WORK / "deploy", ignore_errors=True)
-    prepare(values, project, PREPARED)
-    make_ready(pigen, values["APT_PROXY"])
-    check_release(values, project, pigen, emit)
     if kernels:  # Before the long part, so that a mistake shows early
         (PREPARED / "kernel").mkdir()
         for package in hand_over(kernels.build(with_steps(steps), log), project):
@@ -630,9 +635,11 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
                             steps.begin(step[1], clock)
     except subprocess.CalledProcessError:
         reason = why(list(last), doing)
-        if reason == UNKNOWN_REASON and values["OS_VERSION"] != "newest":
-            reason += f' This project was tested with the newest Raspberry Pi OS, not with {values["OS_VERSION"]}. If this keeps happening, choose OS_VERSION="newest".'
-        elif reason == UNKNOWN_REASON and commit != tested_pigen(arch)[1]:
+        tested, tested_commit = tested_pigen(arch)
+        best, made = release_of(tested), release_of(pigen)
+        if reason == UNKNOWN_REASON and made not in ("", best):
+            reason += f' This project was tested with Raspberry Pi OS {best}, not with {made}. If this keeps happening, choose OS_VERSION="{best}".'
+        elif reason == UNKNOWN_REASON and values["OS_VERSION"] == "newest" and commit != tested_commit:
             reason += (" Raspberry Pi's build tool is newer than the one this project was tested with. If this keeps happening, choose"
                        ' "Tested" for it under Advanced, or PIGEN_VERSION="tested" in config.env.')
         raise BuildError(reason, interesting(last)) from None
