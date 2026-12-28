@@ -16,6 +16,7 @@
   <a class="brand" href="#settings"><img src="favicon.svg" alt="" width="28" height="28"><span>Pi Image Studio</span></a>
   <button class="quiet" type="button" id="setup-button" popovertarget="setup-menu" hidden><span class="hidden">Setup: </span><span id="setup-name"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button>
   <div class="menu" id="setup-menu" popover></div>
+  <a class="button quiet" href="#images">Images</a>
   <button class="quiet" type="button" popovertarget="menu">Options</button>
   <div class="menu" id="menu" popover>
     <button type="button" id="export">Save settings to a file</button>
@@ -71,6 +72,8 @@
 </div>
 
 <main class="layout build" id="build" hidden></main>
+
+<main class="layout build" id="images" hidden></main>
 
 <div class="layout kernel" id="kernel" hidden></div>
 

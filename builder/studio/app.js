@@ -3,6 +3,7 @@
 import * as build from "./build.js";
 import * as field from "./fields.js";
 import { draw, isMoving, onMotionChange, picturesChanged, setMoving, showMonitor, smallPicture, splashUrl } from "./preview.js";
+import * as images from "./images.js";
 import * as kernel from "./kernel.js";
 import { kernelModelsField, kernelPanel, kernelVersionField, osVersionField } from "./kernel-settings.js";
 import * as setups from "./setups.js";
@@ -19,6 +20,7 @@ const PAGE_HELP = {
   OS_VERSION: "The newest is best for almost everyone. An older one is for programs that don't work on it yet",
   KERNEL_VERSION: "Recommended is what Raspberry Pi uses now, also when there is a new one",
   KERNEL_MODELS: "Every model takes its own time to build",
+  PUBKEY_SSH_FIRST_USER: "Optional. The whole line from a file like ~/.ssh/id_ed25519.pub. Do you have several? Put each one on its own line",
 };
 const lastBuild = () => ({ done: `Show your finished ${build.isOnlyKernel() ? "kernel" : "image"}`, failed: "Show why the build failed" })[data.build.state] ?? "";
 const CARDS = [8, 16, 32, 64, 128];
@@ -39,15 +41,17 @@ let present = {}; // Which pictures of your own there are
 let lastPreset = null;
 const drawn = {}; // The last colours and text that can be drawn, for while you are typing
 const settings = new Map(); // Name -> {setting, group, row, control}
+let guessed = {}; // The region that Studio chose for a new config.env
 const touched = new Set(); // Problems are only shown for fields you have used
 const refreshers = []; // Run after every change
 
 // ---- Changing settings ----
 
 function change(name, value) {
+  const before = values[name];
   touched.add(name);
   apply({ [name]: value });
-  if (name === "WPA_COUNTRY") matchRegion(value);
+  if (name === "WPA_COUNTRY") matchRegion(before, value);
 }
 
 function applyWithUndo(changes, message, undo = () => {}) {
@@ -64,13 +68,23 @@ function apply(changes) {
   refresh();
 }
 
-async function matchRegion(country) {
+const REGION = { TIMEZONE_DEFAULT: "time zone", LOCALE_DEFAULT: "language", KEYBOARD_KEYMAP: "keyboard" };
+const listed = (names) => names.map((name) => REGION[name]).join(", ").replace(/, ([^,]*)$/, " and $1");
+let matching = null; // The country before, until the rest matches the new one
+
+/** Changes what belongs to the country before, but nothing that you chose yourself. */
+async function matchRegion(before, country) {
+  matching ??= before;
   try {
-    const { WPA_COUNTRY, ...suggested } = await api(`api/region?country=${country}`);
+    const [old, now] = await Promise.all([api(`api/region?country=${matching}`).catch(() => ({})), api(`api/region?country=${country}`)]);
     if (values.WPA_COUNTRY !== country) return;
-    apply(suggested);
-    toast("Time zone, language and keyboard now match the country.");
-  } catch { /* Not a country yet */ }
+    const different = Object.keys(REGION).filter((name) => values[name] !== now[name]);
+    const free = different.filter((name) => [old[name], guessed[name]].includes(values[name])), yours = different.filter((name) => !free.includes(name));
+    const kept = yours.length ? `You chose the ${listed(yours)} yourself, so ${yours.length > 1 ? "they stay" : "it stays"}.` : "";
+    if (free.length) applyWithUndo(Object.fromEntries(free.map((name) => [name, now[name]])), `The ${listed(free)} now ${free.length > 1 ? "match" : "matches"} the country. ${kept}`);
+    else if (kept) toast(kept);
+  } catch { /* The rest stays as it is */ }
+  if (values.WPA_COUNTRY === country) matching = null;
 }
 
 // Without an animation or a desktop nothing has this background. A half-typed colour stays visible, because it's a problem
@@ -104,6 +118,7 @@ const check = debounce(async () => {
   try {
     const answer = await api("api/check", { values }, { signal: checking.signal });
     problems = answer.problems;
+    for (const [name, { row }] of settings) row.querySelector(".advice").textContent = answer.advice[name] ?? "";
     $("summary").replaceChildren(...answer.summary.flatMap(({ label, value }) => [h("dt", {}, label), h("dd", {}, value)]));
     const card = CARDS.find((gigabytes) => answer.megabytes + 4000 < gigabytes * 930); // Room for updates and files
     $("size").textContent = `About ${(answer.megabytes / 1000).toFixed(1)} GB. Use a card of ${card} GB or more`;
@@ -128,7 +143,7 @@ function showProblems() {
     const line = row.querySelector(".problem");
     if (line.textContent !== message) line.textContent = message;
     row.classList.toggle("wrong", Boolean(message));
-    row.querySelector("input")?.setAttribute("aria-invalid", Boolean(message));
+    row.querySelector("input, textarea")?.setAttribute("aria-invalid", Boolean(message));
   }
   const names = Object.keys(problems);
   $("problems").replaceChildren(...names.map((name) => h("button", { type: "button", onclick: () => jumpTo(name) },
@@ -144,7 +159,7 @@ function showProblems() {
 
 function jumpTo(name) {
   touched.add(name);
-  if (/^#(build|kernel)/.test(location.hash)) history.replaceState(null, "", "#settings");
+  if (/^#(build|kernel|images)/.test(location.hash)) history.replaceState(null, "", "#settings");
   $("problems").hidePopover();
   showPage();
   showProblems();
@@ -154,7 +169,7 @@ function jumpTo(name) {
   // Pictures and apps can be taller than the window. Then go to the app that can't stay, or to the message
   const wrong = row.querySelector(".unavailable input:checked");
   (wrong ?? (row.offsetHeight > innerHeight / 2 ? row.querySelector(".problem") : row)).scrollIntoView({ block: "center" });
-  const input = wrong ?? row.querySelector("input:checked:enabled") ?? row.querySelector("input:not([type=file]):enabled") ?? row;
+  const input = wrong ?? row.querySelector("input:checked:enabled") ?? row.querySelector("input:not([type=file]):enabled, textarea") ?? row;
   input.focus({ preventScroll: true });
   if (input.type === "text") input.select();
 }
@@ -359,6 +374,7 @@ function makeControl(setting) {
     WALLPAPER: () => wallpaperField(setting, change),
     APPS: () => field.appsField(setting, change, data.apps),
     OS_VERSION: () => osVersionField(setting, change),
+    PUBKEY_SSH_FIRST_USER: () => field.keysField(setting, change),
     KERNEL_VERSION: () => kernelVersionField(setting, change),
     KERNEL_MODELS: () => kernelModelsField(setting, change),
     WPA_COUNTRY: () => field.searchField(setting, change, data.countries.map(countryChoice).sort(byLabel)),
@@ -378,7 +394,7 @@ function makeControl(setting) {
 function renderSetting(setting, group) {
   const control = makeControl(setting);
   const searched = control.node.className === "search"; // Then "Two-letter code" and the like don't help
-  const wide = setting.kind === "list" || ["cards", "themes"].includes(control.node.className) || ["SPLASH", "WALLPAPER"].includes(setting.name);
+  const wide = setting.kind === "list" || ["cards", "themes"].includes(control.node.className) || ["SPLASH", "WALLPAPER", "PUBKEY_SSH_FIRST_USER"].includes(setting.name);
   const long = setting.kind === "choice" && setting.options.map((option) => option.label).join("").length > 26;
   const single = ["text", "secret", "bool", "colour"].includes(setting.kind) && !control.node.hasAttribute("role");
   const row = h("div", { class: `row ${wide || long ? "wide" : ""} ${setting.kind === "bool" ? "on-off" : ""}`, id: `row-${setting.name}` },
@@ -386,7 +402,7 @@ function renderSetting(setting, group) {
       setting.kind === "list" ? null : h(single ? "label" : "span", { class: "label", id: `label-${setting.name}`, for: single ? `field-${setting.name}` : null }, setting.label),
       h("p", { class: "help", id: `help-${setting.name}` }, searched || setting.kind === "list" ? "" : PAGE_HELP[setting.name] ?? setting.help)),
     h("div", { class: "control" }, control.node),
-    h("p", { class: "problem", id: `problem-${setting.name}` }));
+    h("p", { class: "problem", id: `problem-${setting.name}` }), h("p", { class: "advice", id: `advice-${setting.name}` }));
   if (setting.help.includes("<")) {
     refreshers.push(() => {
       row.querySelector(".help").textContent = setting.help.replace("<name>", values.TARGET_HOSTNAME || "<name>").replace("<username>", values.FIRST_USER_NAME || "<username>");
@@ -503,13 +519,13 @@ function showAppearance(name) {
 let onPage = null;
 function showPage() {
   const before = onPage;
-  onPage = /^#(build|kernel)(?=$|\/)/.exec(location.hash)?.[1] ?? "settings";
+  onPage = /^#(build|kernel|images)(?=$|\/)/.exec(location.hash)?.[1] ?? "settings";
   if ((onPage === "build" && data.build.state === "idle") || (onPage === "kernel" && values.KERNEL !== "custom")) {
     history.replaceState(null, "", "#settings");
     onPage = "settings";
   }
   $("dock").hidden = onPage !== "settings";
-  for (const name of ["settings", "build", "kernel"]) $(name).hidden = name !== onPage;
+  for (const name of ["settings", "build", "kernel", "images"]) $(name).hidden = name !== onPage;
   if (onPage === before) {
     if (onPage === "kernel") kernel.show(false);
     return;
@@ -517,6 +533,7 @@ function showPage() {
   if (before !== null || onPage !== "settings") scrollTo({ top: 0, behavior: "instant" });
   if (onPage === "build") build.shown();
   else if (onPage === "kernel") kernel.show(true);
+  else if (onPage === "images") images.show();
   else if (!build.isRunning()) document.title = "Pi Image Studio";
   if (before === "kernel" && onPage === "settings") {
     $("section-kernel").scrollIntoView({ behavior: "instant" });
@@ -542,7 +559,7 @@ async function open() {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const guess = await api(`api/region?${new URLSearchParams({ time_zone: zone, country: new Intl.Locale(navigator.language).region ?? "" })}`).catch(() => null);
     if (guess) {
-      Object.assign(values, guess);
+      Object.assign(values, guessed = guess);
       saved = JSON.stringify(values);
       const country = data.countries.find(({ code }) => code === guess.WPA_COUNTRY).name;
       $("lead-region").textContent = `Set for ${country}, because that's where your computer seems to be`;
@@ -564,6 +581,7 @@ async function open() {
     save: saveNow,
     nameThisPi: () => jumpTo("TARGET_HOSTNAME"),
   });
+  images.setUp(data.groups, build.forget);
   build.setUp(data.apps, buildImage, (state) => { data.build.state = state; showDock(); ownKernel.show(); });
   // You may have closed the page during the build, and come back for the result
   if (["running", "done", "failed"].includes(data.build.state) && !location.hash) history.replaceState(null, "", "#build");

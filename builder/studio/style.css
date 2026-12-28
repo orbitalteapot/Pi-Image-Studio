@@ -86,7 +86,7 @@ small { font-size: 0.86rem; }
 code, .code, .last-lines, .log pre { font-family: var(--mono); font-size: 0.9em; }
 a { color: inherit; text-underline-offset: 3px; }
 .lead { color: var(--soft); margin-top: 6px; max-width: 64ch; text-wrap: pretty; }
-.file + .lead, .last-lines + .lead { margin-top: 14px; }
+.file + .lead, .last-lines + .lead, .buttons + .lead { margin-top: 14px; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
@@ -192,12 +192,13 @@ section:last-child { min-height: calc(100vh - 240px); } /* So that the last ones
 .row.on-off { grid-template-columns: minmax(0, 1fr) auto; }
 .label { font-weight: 600; }
 .help { color: var(--soft); font-size: 0.88rem; line-height: 1.42; }
-.help:empty, .problem:empty { display: none; }
+.help:empty, .problem:empty, .advice:empty { display: none; }
 .problem { grid-column: 1 / -1; color: var(--wrong); font-size: 0.9rem; font-weight: 550; }
+.advice { grid-column: 1 / -1; padding: 8px 14px; border-left: 5px solid var(--signal); background: var(--sunken); font-size: 0.9rem; }
 #row-APPS { padding: 0; border: 0; }
 #row-APPS .about { display: none; }
 
-input[type="text"], input[type="password"], select {
+input[type="text"], input[type="password"], textarea, select {
   width: 100%;
   min-width: 0;
   font: inherit;
@@ -207,9 +208,10 @@ input[type="text"], input[type="password"], select {
   border-radius: 7px;
   padding: 8px 11px;
 }
-input::placeholder { color: var(--soft); opacity: 0.85; }
-input:focus-visible { outline-offset: -1px; }
-.wrong input[type="text"], .wrong input[type="password"] { border-color: var(--wrong); }
+textarea { display: block; resize: vertical; field-sizing: content; min-height: 4.2em; max-height: 16em; font: 0.85rem/1.55 var(--mono); word-break: break-all; }
+input::placeholder, textarea::placeholder { color: var(--soft); opacity: 0.85; }
+input:focus-visible, textarea:focus-visible { outline-offset: -1px; }
+.wrong input[type="text"], .wrong input[type="password"], .wrong textarea { border-color: var(--wrong); }
 
 select { appearance: none; padding-right: 32px; text-overflow: ellipsis; cursor: pointer; background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237f8890' stroke-width='1.8'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 9px center / 16px; }
 select:focus-visible { outline-offset: -1px; }
@@ -430,6 +432,15 @@ h3 { margin: 26px 0 0; font-size: 1rem; line-height: 1.3; font-weight: 650; }
 .links a, .links span { grid-column: 2; overflow-wrap: anywhere; }
 .links a { font-weight: 600; }
 .links span { color: var(--soft); }
+
+.made li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 18px; }
+.made li + li { border-top: 1px solid var(--line); }
+.made li > div { flex: 1 1 300px; min-width: 0; }
+.made strong { overflow-wrap: anywhere; }
+.made .button { white-space: nowrap; }
+.made svg { display: block; width: 18px; height: 18px; }
+.made li button { padding: 11px; }
+dialog .which-file { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 
 .per-model { display: grid; gap: 4px; margin-top: 8px; }
 .per-model .copy { justify-self: start; margin-bottom: 8px; }

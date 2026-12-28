@@ -19,7 +19,7 @@ except ImportError:
 from .apps import APPS, PRESETS, with_docker
 from .kernel import patches, read_options
 from .prepare import make_splash, own_apps, package_list
-from .settings import SETTINGS, Values, country_names, keyboards, locales, problem_with, region_defaults, split_list, time_zones
+from .settings import SETTINGS, Values, country_names, for_country, keyboards, locales, problem_with, split_list, time_zones
 from .setups import all_names, in_use
 from .splash import SplashError
 
@@ -164,11 +164,10 @@ def ask_preset(values: Values, new: bool) -> None:
         ask_setting("KIOSK_URL", "Which web page should it show?", values)
 
 
-def ask_region(values: Values, new: bool) -> None:
+def ask_region(values: Values) -> None:
     heading("Where are you?", "For the time, the keyboard and the Wi-Fi channels")
     country = ask_search("Country", values["WPA_COUNTRY"], country_names(), "Type a country or its two-letter code, such as Norway or NO.", COUNTRY_ALIASES)
-    if new or country != values["WPA_COUNTRY"]:
-        values.update(region_defaults(country), WPA_COUNTRY=country)
+    values.update(for_country(values, country), WPA_COUNTRY=country)
     print(f"  Time zone {values['TIMEZONE_DEFAULT']}, language {values['LOCALE_DEFAULT']}, keyboard {keyboards().get(values['KEYBOARD_KEYMAP'], 'unknown')}")
     if not yes_no("Is that right?", True):
         zones, languages = ({name: name for name in names} for names in (time_zones(), locales()))
@@ -251,7 +250,7 @@ def wizard(values: Values, project: Path, new: bool) -> Values:
     ask_setting("FIRST_USER_NAME", "Username", values)
     if values["SHARE_IMAGE"] != "1":
         ask_secret("FIRST_USER_PASS", "Password", values)
-    ask_region(values, new)
+    ask_region(values)
     ask_wifi(values, new)
     heading("Remote access")
     values["ENABLE_SSH"] = "1" if yes_no("Log in from another computer with SSH?", values["ENABLE_SSH"] == "1") else "0"

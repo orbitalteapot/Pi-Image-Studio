@@ -67,6 +67,8 @@ def setup(project: Path) -> bool:
         return False
     check_project(values, project)
     terminal.show_summary(values, project)
+    for note in settings.advice(values).values():
+        print(f"{yellow('Note:')} {note}\n")
     return terminal.yes_no("Build the image now?", True)
 
 
@@ -135,6 +137,8 @@ def checked(project: Path) -> settings.Values:
     for note in check_project(loaded.values, project):
         print(f"{yellow('Note:')} {note}")
     terminal.show_summary(loaded.values, project)
+    for note in settings.advice(loaded.values).values():
+        print(f"{yellow('Note:')} {note}\n")
     return loaded.values
 
 

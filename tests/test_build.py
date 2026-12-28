@@ -85,7 +85,8 @@ class Building(ProjectTest):
         lines = [event["line"] for event in self.of("log")]
         self.assertIn("Reading 100%", lines)
         self.assertIn("pass=replaced-later host=raspberrypi wifi= layout=Norwegian", lines)
-        self.assertEqual({name for name in os.listdir(self.project / "output")}, {image.name, "build.log", "START-HERE.html"})
+        name = image.name.removesuffix(".img.xz")
+        self.assertEqual({*os.listdir(self.project / "output")}, {image.name, f"{name}.html", f"{name}.info", ".images.json", "build.log", "START-HERE.html"})
         self.assertEqual(self.events[-1]["type"], "done")
         self.assertFalse((self.temporary / "prepared").exists())
         self.assertNotIn("secret", (self.project / "output/build.log").read_text() + json.dumps(self.events))

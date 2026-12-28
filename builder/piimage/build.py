@@ -23,7 +23,7 @@ from contextlib import closing, contextmanager, suppress
 from datetime import date, datetime
 from pathlib import Path
 
-from . import packages
+from . import images, packages, ssh_keys
 from .apps import APPS
 from .prepare import BUILDER, all_apps, effective, prepare
 from .settings import SETTINGS, TOO_OLD, Values, keyboards
@@ -331,9 +331,10 @@ def pigen_environment(values: Values, project: Path, image_name: str, pigen: Pat
     stages = STAGES[values["IMAGE_TYPE"]]
     # Settings given as environment variables may be secret, so pi-gen doesn't get those
     inherited = {name: value for name, value in os.environ.items() if name not in SETTINGS}
-    passed_on = ("FIRST_USER_NAME", "WPA_COUNTRY", "ENABLE_SSH", "PUBKEY_SSH_FIRST_USER", "PUBKEY_ONLY_SSH", "PASSWORDLESS_SUDO", "ENABLE_CLOUD_INIT",
+    passed_on = ("FIRST_USER_NAME", "WPA_COUNTRY", "ENABLE_SSH", "PUBKEY_ONLY_SSH", "PASSWORDLESS_SUDO", "ENABLE_CLOUD_INIT",
                  "TIMEZONE_DEFAULT", "LOCALE_DEFAULT", "KEYBOARD_KEYMAP", "APT_PROXY", "DEPLOY_COMPRESSION", "COMPRESSION_LEVEL")
     return inherited | {name: values[name] for name in passed_on} | {
+        "PUBKEY_SSH_FIRST_USER": "\n".join(ssh_keys.split(values["PUBKEY_SSH_FIRST_USER"])),  # pi-gen makes authorized_keys of it
         "FIRST_USER_PASS": "replaced-later",
         "TARGET_HOSTNAME": "raspberrypi",
         # Without this, the Pi stops at first boot and asks for a new username
@@ -522,7 +523,11 @@ def build(values: Values, project: Path, emit: Emit) -> Path:
             release()  # In case the last build was killed
             with emulation(values["ARCH"]):
                 image = run(values, project, log, emit)
-            write_start_page(output / "START-HERE.html", values, all_apps(values, project), image.name, project)
+            from .setups import in_use  # Not above, because it needs this module
+            images.remember(image, project, in_use(project))
+            guide = images.beside(image, ".html")
+            write_start_page(guide, values, all_apps(values, project), image.name, project)
+            shutil.copyfile(guide, output / images.START_HERE)
             emit({"type": "done", "image": image.name, "megabytes": round(image.stat().st_size / 1e6), "minutes": round((time.monotonic() - started) / 60)})
             return image
         finally:
@@ -627,6 +632,8 @@ def run(values: Values, project: Path, log: Path, emit: Emit) -> Path:
     if not found:
         raise BuildError("The build finished without creating an image. See output/build.log.", interesting(last))
     image = move_image(found[0], project / "output")
+    for packages_inside in (WORK / "deploy").glob("*.info"):
+        shutil.copyfile(packages_inside, images.beside(image, ".info"))
     steps.end()
     return image
 
@@ -635,6 +642,6 @@ def move_image(source: Path, folder: Path) -> Path:
     unfinished = folder / f"{source.name}.partial"
     try:
         shutil.move(source, unfinished)
-        return unfinished.replace(folder / source.name)
+        return unfinished.replace(images.free_name(folder, source.name))
     finally:
         unfinished.unlink(missing_ok=True)

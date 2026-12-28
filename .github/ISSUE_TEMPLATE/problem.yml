@@ -1,0 +1,57 @@
+name: Something doesn't work
+description: A build that fails, or a Pi that doesn't do what you chose
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everyone can read this, so leave out passwords, the name of your Wi-Fi, keys and addresses. If you came here from Studio, most of it is filled in already. Read it before you send it, and add what is missing.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: message
+    attributes:
+      label: What Studio said
+      description: The message in red, if there was one
+  - type: textarea
+    id: log
+    attributes:
+      label: The last lines of the log
+      description: From output/build.log. Look first if there is anything private in them.
+      render: text
+  - type: input
+    id: computer
+    attributes:
+      label: Your computer
+      description: Do you use the app, the browser or the terminal?
+      placeholder: Windows 11 with the app
+  - type: input
+    id: version
+    attributes:
+      label: Version of Pi Image Studio
+      description: In the app, it is under Help. Otherwise, the day you downloaded it is fine too
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Lite, newest
+  - type: input
+    id: model
+    attributes:
+      label: Your Pi
+      placeholder: Pi 5
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel
+      placeholder: Raspberry Pi's own
+  - type: input
+    id: pigen
+    attributes:
+      label: pi-gen commit
+      description: The first line of output/build.log
