@@ -28,9 +28,9 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from PIL import Image, ImageOps
 
-from . import settings, setups
+from . import build, settings, setups
 from .apps import APPS, PRESETS
-from .build import BuildError
+from .build import BuildError, Stopped
 from .prepare import PICTURES as WALLPAPER_TYPES
 from .settings import SETTINGS, Values
 from .splash import ANIMATION_TYPES, BEST_MOMENT, LOGO_TYPES, Splash, SplashError, find_file, to_rgba, wallpaper
@@ -43,11 +43,14 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset
 
 LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
 MAX_JSON = 256 * 1024
+MAX_OPTIONS = 2 * 1024 * 1024  # The complete .config of a kernel
 MAX_UPLOAD = 25 * 1024 * 1024
 MAX_PIXELS = 50_000_000
 MAX_ANIMATION_PIXELS = 200_000_000  # All frames together
 
 SECRETS = [name for name, setting in SETTINGS.items() if setting.kind == "secret"]
+KERNEL = [setting.name for group in settings.GROUPS if group.key == "kernel" for setting in group.settings]
+ONLY_KERNEL = {"ARCH", "OS_VERSION", "APT_PROXY", *KERNEL}  # What matters when you don't make an image
 
 # Roughly how much of the SD card the system uses, in megabytes
 SYSTEM_SIZE = {"lite": 2900, "desktop": 5000, "full": 11500}
@@ -107,7 +110,7 @@ def summary(values: Values) -> list[dict]:
         access = "SSH with " + ("key only" if key_only else "password or key" if key else "password")
     apps = [APPS[key].label for key in settings.chosen_apps({"APPS": values["APPS"]})] if not settings.check_apps(values["APPS"]) else []
     lines = [
-        ("System", chosen("IMAGE_TYPE")),
+        ("System", chosen("IMAGE_TYPE") + ("" if values["OS_VERSION"] == "newest" else f", {values['OS_VERSION']}")),
         ("Works on", chosen("ARCH")),
         ("Name", values["TARGET_HOSTNAME"] + ".local"),
         ("Login", (values["FIRST_USER_NAME"] or "Not chosen yet") + (", with the password in pi-setup.txt" if share else "")),
@@ -115,6 +118,7 @@ def summary(values: Values) -> list[dict]:
         ("Remote access", access),
         ("Region", settings.country_names().get(values["WPA_COUNTRY"], values["WPA_COUNTRY"])),
         ("Boot screen", chosen("SPLASH")),
+        ("Kernel", "" if values["KERNEL"] == "standard" else "Your own, " + ("Raspberry Pi's current version" if values["KERNEL_VERSION"] == "recommended" else values["KERNEL_VERSION"])),
         ("Kiosk", re.sub(r"^https?://", "", values["KIOSK_URL"])),
         ("Apps", ", ".join(apps) or "None"),
     ]
@@ -277,7 +281,7 @@ def picture_bytes(image: Image.Image, kind: str, **options) -> bytes:
 
 
 class Build:
-    """Runs "pi-image build --json" and remembers what it said, so that a page that is
+    """Runs "pi-image build --json" or "pi-image kernel --json" and remembers what it said, so that a page that is
     opened later can show everything from the start."""
 
     def __init__(self, project: Path, command: list[str]) -> None:
@@ -289,6 +293,7 @@ class Build:
         self.process: subprocess.Popen | None = None
         self.reader: threading.Thread | None = None
         self.state = "idle"  # idle, running, done, failed, stopped
+        self.uses_kernel = False
         self.setup = ""  # The one that was built
         self.stopping = False
 
@@ -304,19 +309,19 @@ class Build:
         with self.changed:
             return sorted((e for e in (*self.steps, *self.log) if e["id"] > last), key=lambda e: e["id"])
 
-    def start(self, values: Values) -> None:
+    def start(self, values: Values, only: str = "") -> None:
         with self.changed:
             if self.state == "running":
                 raise Refused(409, "A build is already running.")
             # What you see on the page is what gets built, also when the container has settings in its environment
             environment = {name: value for name, value in os.environ.items() if name not in SETTINGS}
             environment["PROJECT_DIR"] = str(self.project)
-            self.process = subprocess.Popen(self.command, cwd=self.project, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            self.process = subprocess.Popen([*self.command, only or "build", "--json"], cwd=self.project, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                             stderr=subprocess.STDOUT, start_new_session=True, text=True, encoding="utf-8", errors="replace")
             self.steps.clear()
             self.log.clear()
-            self.state, self.stopping = "running", False
-            self.add({"type": "started", "values": public(values)})
+            self.state, self.stopping, self.uses_kernel = "running", False, values["KERNEL"] == "custom"
+            self.add({"type": "started", "values": public(values), "only": only})
             self.reader = threading.Thread(target=self.read, args=(self.process,), daemon=True)
             self.reader.start()
 
@@ -355,6 +360,169 @@ class Build:
             self.reader.join(patience)
 
 
+# ---- The options of your own kernel ----
+
+
+def engine():
+    """kernel.py. Not at the top, because most people never need it."""
+    from . import kernel
+    return kernel
+
+
+class KernelMenu:
+    """The menu with all options of one kernel. Opening it can take minutes, so that happens in the
+    background. What you change is in customize/kernel/kernel.config right away."""
+
+    def __init__(self, project: Path) -> None:
+        self.project = project
+        self.file = project / "customize/kernel/kernel.config"
+        self.lock = threading.RLock()
+        self.numbers = count(int(time.time() * 1000))  # So a page knows if another tab opened another kernel
+        self.opener: threading.Thread | None = None
+        self.stop = threading.Event()  # For the menu that is opening
+        self.forget()
+
+    def forget(self, state: str = "closed", message: str = "") -> None:
+        self.stop.set()
+        self.state, self.message = state, message  # closed, opening, open, failed
+        self.menu, self.info, self.wanted, self.setup = None, None, None, ""
+        self.steps: list[str] = []
+        self.line = ""
+        self.number = next(self.numbers)
+
+    def describe(self) -> dict:
+        self.right_setup()
+        with self.lock:
+            return {"state": self.state, "steps": [*self.steps], "step": self.steps[-1] if self.steps else "", "line": self.line,
+                    "message": self.message, "info": self.info, "number": self.number}
+
+    def right_setup(self) -> None:
+        """The options belong to a setup, and the terminal can switch to another one."""
+        if self.menu and self.setup != setups.in_use(self.project):
+            self.close()
+
+    def options_text(self) -> str:
+        try:
+            return self.file.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return ""
+
+    def open(self, values: Values, model: str) -> None:
+        wanted, setup = {name: values[name] for name in ("ARCH", *KERNEL)}, setups.in_use(self.project)
+        with self.lock:
+            if self.state in ("opening", "open") and (self.wanted, self.setup) == (wanted, setup) and model in ("", self.info["model"] if self.info else self.model):
+                return
+            before = self.opener
+            self.close()
+            self.state, self.wanted, self.setup, self.model = "opening", wanted, setup, model
+            self.stop = threading.Event()
+            self.opener = threading.Thread(target=self.work, args=(values, model, self.stop, before), daemon=True)
+            self.opener.start()
+
+    def work(self, values: Values, model: str, stop: threading.Event, before: threading.Thread | None) -> None:
+        def emit(event: dict) -> None:
+            with self.lock:
+                if stop.is_set():
+                    raise Stopped
+                if event["type"] == "step":
+                    self.steps.append(event["label"])
+                elif event["type"] == "log":
+                    self.line = event["line"]
+
+        menu, message = None, ""
+        try:
+            if before:
+                before.join()
+            emit({"type": "log", "line": ""})
+            options = self.options_text()
+            menu = engine().Menu.open(values, self.project, emit, model, stop)
+            info = menu.info()
+            with self.lock:
+                if not stop.is_set():
+                    if (now := self.options_text()) != options:  # Someone used a switch meanwhile
+                        replace_options(menu, now)
+                    self.menu, self.info, self.state = menu, info, "open"
+                    return
+        except Stopped:
+            pass
+        except BuildError as error:
+            message = str(error)
+        except Exception as error:
+            print(f"Studio: opening the kernel's options: {type(error).__name__}: {error}", file=sys.stderr)
+            message = f"The options can't be shown: {error}"
+        if menu:
+            menu.close()
+        with self.lock:
+            if not stop.is_set():
+                self.forget("failed", message)
+
+    def close(self) -> None:
+        """Also stops one that is still opening, but doesn't wait for it."""
+        with self.lock:
+            menu = self.menu
+            self.forget()
+        if menu:
+            menu.close()
+
+    def leave_source(self, patience: float = 20) -> None:
+        """Before a build, which needs the same files."""
+        self.close()
+        if self.opener:
+            self.opener.join(patience)
+            if self.opener.is_alive():
+                raise Refused(409, "The kernel's options are still being closed. Try again in a moment.")
+
+    def ask(self, number: object, action: Callable) -> dict:
+        """action(menu), for a page that shows the options of this kernel."""
+        self.right_setup()
+        menu = self.menu
+        if not menu:
+            raise Refused(409, "The kernel's options aren't open any more.", closed=True)
+        if str(number) != str(self.number):
+            raise Refused(409, "The options of another kernel were opened, for example in another tab.", closed=True)
+        try:
+            return action(menu)
+        except BuildError as error:
+            raise Refused(422, str(error)) from error
+
+    def change(self, number: object, action: Callable) -> dict:
+        """before is what POST /api/kernel/load needs to undo this."""
+        before = self.options_text()
+        return {**self.ask(number, action), "before": before}
+
+    def quick(self) -> list[dict]:
+        """The switches for what many people want. A menu knows which ones do something in its kernel. Without one,
+        and for the models that it isn't about, the file with your options says if they are on."""
+        options = engine().read_options(self.project)
+        with self.lock:
+            menu, model = self.menu, self.info["model"] if self.info else ""
+        known = {switch["key"]: switch["on"] for switch in menu.quick()} if menu else {}
+        found = []
+        for switch in engine().QUICK:
+            # Not every kernel has all of them, so the ones that are there count
+            chosen = {name: options[name] for name in switch.options if name in options}
+            on = bool(chosen) and all(value in (switch.options[name], "y") for name, value in chosen.items())
+            if not menu or on or switch.key in known or (switch.models and model not in switch.models):
+                found.append({"key": switch.key, "label": switch.label, "help": switch.help, "models": switch.models, "on": known.get(switch.key, on)})
+        return found
+
+    def set_quick(self, key: str, on: bool) -> None:
+        with self.lock:
+            if not (switch := next((switch for switch in engine().QUICK if switch.key == key), None)):
+                raise Refused(400, "There is no such switch.")
+            if self.menu and key in (known["key"] for known in self.menu.quick()):
+                self.ask(self.number, lambda menu: menu.set_quick(key, on))
+                return
+            if self.menu:  # It's about another model, and an open menu would undo this
+                self.close()
+            options = {name: value for name, value in engine().read_options(self.project).items() if name not in switch.options}
+            engine().write_options(self.project, {**options, **switch.options} if on else options)
+
+
+def replace_options(menu, text: str) -> dict:
+    return menu.load(text) if text.strip() else menu.reset()
+
+
 # ---- The web server ----
 
 
@@ -365,6 +533,7 @@ class Studio:
         self.pictures = Pictures(project)
         self.previews = Previews()
         self.build = Build(project, command)
+        self.kernel = KernelMenu(project)
         self.saving = threading.RLock()
 
     def saved(self) -> settings.Loaded:
@@ -388,8 +557,13 @@ class Studio:
         settings.tidy(values)
         return values
 
-    def problems(self, values: Values) -> dict[str, str]:
+    def problems(self, values: Values, only: object = None) -> dict[str, str]:
         found = {**self.pictures.problems(values), **settings.check(values)}
+        if only == "kernel":  # Nobody has to choose a password for that
+            unreadable = {name: problem for name, value in values.items() if (problem := settings.breaks_the_file(value))}
+            found = {name: problem for name, problem in found.items() if name in ONLY_KERNEL} | unreadable
+            if values["KERNEL"] != "custom":
+                found["KERNEL"] = "must be “Build your own”"
         return {name: found[name] for name in SETTINGS if name in found}  # From top to bottom
 
     @contextmanager
@@ -450,19 +624,23 @@ class Studio:
         with self.saving:
             self.same_version(body)
             values = self.merge(body.get("values"))
-            if problems := self.problems(values):
+            if problems := self.problems(values, body.get("only")):
                 raise Refused(422, "Some settings need your attention.", problems=problems)
             settings.save(self.config, values)
             return {"problems": {}, "saved_secrets": saved_secrets(values), "version": self.version()}
 
-    def start_build(self, _body: dict) -> dict:
+    def start_build(self, body: dict) -> dict:
+        if (only := body.get("only") or "") not in ("", "kernel"):
+            raise Refused(400, "There is nothing with that name to build.")
         loaded = self.saved()
-        if problems := self.problems(loaded.values):
+        if problems := self.problems(loaded.values, only):
             raise Refused(422, "Some settings need your attention.", problems=problems)
         if loaded.errors:
             raise Refused(422, "config.env has lines that can't be read. Save your settings here to repair it.")
+        if self.build.state != "running" and loaded.values["KERNEL"] == "custom":
+            self.kernel.leave_source()
         self.build.setup = setups.in_use(self.project)
-        self.build.start(loaded.values)
+        self.build.start(loaded.values, only)
         return {"state": self.build.state}
 
     def stop_build(self, _body: dict) -> dict:
@@ -496,6 +674,7 @@ class Studio:
                 if broken := {name: problem for name, value in values.items() if (problem := settings.breaks_the_file(value))}:
                     raise Refused(422, "Some settings need your attention.", problems=broken)
                 settings.save(self.config, values)
+            self.kernel.close()
             setups.switch(self.project, name, new=bool(body.get("new")))
         return self.list_setups()
 
@@ -511,6 +690,76 @@ class Studio:
         with self.changing_setups():
             setups.delete(self.project, given_name(body, "name"))
         return self.list_setups()
+
+    # The kernel. A menu number tells which kernel's options a page shows
+
+    def os_versions(self, query: dict) -> dict:
+        return build.os_versions(given_model(query))
+
+    def kernel_versions(self, query: dict) -> dict:
+        source = query.get("source") or settings.KERNEL_SOURCE
+        if problem := settings.problem_with("KERNEL_SOURCE", source):
+            raise Refused(400, f"{SETTINGS['KERNEL_SOURCE'].label} {problem}")
+        with explained():
+            return engine().versions(source)
+
+    def kernel_models(self, query: dict) -> dict:
+        with explained():
+            return {"models": engine().models(given_model(query))}
+
+    def kernel_state(self, _query: dict) -> dict:
+        patches = sorted(path.name for path in self.kernel.file.parent.glob("*.patch"))
+        return {**self.kernel.describe(), "patches": patches, "chosen": len(engine().read_options(self.project))}
+
+    def open_kernel(self, body: dict) -> dict:
+        values = self.merge(body.get("values"))
+        if problems := {name: problem for name, problem in self.problems(values, "kernel").items() if name in ONLY_KERNEL}:
+            raise Refused(422, "Some settings need your attention.", problems=problems)
+        if self.build.state == "running" and self.build.uses_kernel:
+            raise Refused(409, "Your kernel is being built. You can change its options when that's done.", building=True)
+        self.kernel.open(values, text_in(body, "model") or "")
+        return self.kernel_state({})
+
+    def close_kernel(self, _body: dict) -> dict:
+        self.kernel.close()
+        return self.kernel_state({})
+
+    def kernel_page(self, query: dict) -> dict:
+        if not (number := query.get("id", "0")).isdecimal():
+            raise Refused(400, "id must be a number.")
+        return self.kernel.ask(query.get("menu"), lambda menu: menu.page(int(number)))
+
+    def kernel_search(self, query: dict) -> dict:
+        return self.kernel.ask(query.get("menu"), lambda menu: menu.search(query.get("text", "")[:100]))
+
+    def kernel_chosen(self, query: dict) -> dict:
+        return self.kernel.ask(query.get("menu"), lambda menu: menu.chosen())
+
+    def kernel_help(self, query: dict) -> dict:
+        return self.kernel.ask(query.get("menu"), lambda menu: menu.help(query.get("name", "")))
+
+    def kernel_export(self, query: dict) -> dict:
+        return {"text": self.kernel.ask(query.get("menu"), lambda menu: menu.export())}
+
+    def kernel_quick(self, _query: dict) -> dict:
+        return {"quick": self.kernel.quick()}
+
+    def set_quick(self, body: dict) -> dict:
+        with explained():
+            self.kernel.set_quick(text_in(body, "key", needed=True), body.get("on") is True)
+        return {"quick": self.kernel.quick(), "chosen": len(engine().read_options(self.project))}
+
+    def set_option(self, body: dict) -> dict:
+        name, value = text_in(body, "name", needed=True), text_in(body, "value", needed=True)
+        return self.kernel.change(body.get("menu"), lambda menu: menu.set(name, value))
+
+    def reset_options(self, body: dict) -> dict:
+        name = text_in(body, "name")
+        return self.kernel.change(body.get("menu"), lambda menu: menu.reset(name))
+
+    def load_options(self, body: dict) -> dict:
+        text = text_in(body, "text", needed=True)
+        return self.kernel.change(body.get("menu"), lambda menu: replace_options(menu, text))
 
     # These answer with a picture: (content type, bytes), or None when nobody waits for it any more
 
@@ -564,6 +813,27 @@ def given_name(body: dict, key: str) -> str:
     return setups.tidy(name)
 
 
+def text_in(body: dict, key: str, needed: bool = False) -> str | None:
+    value = body.get(key)
+    if not isinstance(value, str) and (needed or value is not None):
+        raise Refused(400, f"{key} must be text.")
+    return value
+
+
+def given_model(query: dict) -> str:
+    if problem := settings.problem_with("ARCH", arch := query.get("arch") or SETTINGS["ARCH"].default):
+        raise Refused(400, f"arch {problem}.")
+    return arch
+
+
+@contextmanager
+def explained() -> Iterator[None]:
+    try:
+        yield
+    except BuildError as error:
+        raise Refused(502, str(error)) from error
+
+
 def picture_width(query: dict) -> int:
     try:
         return min(960, max(160, int(query.get("width", "640")))) // 32 * 32
@@ -578,10 +848,15 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60
 
     PAGES = {"/": "index.html", **{f"/{file.name}": file.name for file in PAGES.glob("*") if file.suffix in CONTENT_TYPES}}
-    READ = {"/api/start": Studio.start, "/api/region": Studio.region}
+    READ = {"/api/start": Studio.start, "/api/region": Studio.region, "/api/os-versions": Studio.os_versions,
+            "/api/kernel/versions": Studio.kernel_versions, "/api/kernel/models": Studio.kernel_models, "/api/kernel/state": Studio.kernel_state,
+            "/api/kernel/page": Studio.kernel_page, "/api/kernel/search": Studio.kernel_search, "/api/kernel/chosen": Studio.kernel_chosen,
+            "/api/kernel/help": Studio.kernel_help, "/api/kernel/quick": Studio.kernel_quick, "/api/kernel/export": Studio.kernel_export}
     DRAW = {"/api/preview.webp": Studio.preview, "/api/wallpaper.jpg": Studio.wallpaper}
     CHANGE = {"/api/check": Studio.check, "/api/save": Studio.save, "/api/build": Studio.start_build, "/api/stop": Studio.stop_build,
-              "/api/setups/open": Studio.open_setup, "/api/setups/rename": Studio.rename_setup, "/api/setups/delete": Studio.delete_setup}
+              "/api/setups/open": Studio.open_setup, "/api/setups/rename": Studio.rename_setup, "/api/setups/delete": Studio.delete_setup,
+              "/api/kernel/open": Studio.open_kernel, "/api/kernel/close": Studio.close_kernel, "/api/kernel/set": Studio.set_option,
+              "/api/kernel/reset": Studio.reset_options, "/api/kernel/quick": Studio.set_quick, "/api/kernel/load": Studio.load_options}
 
     def do_GET(self) -> None:
         self.answer(self.get)
@@ -610,7 +885,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as error:
             self.close_connection = True
             print(f"Studio: {self.command} {self.path.partition('?')[0]}: {type(error).__name__}: {error}", file=sys.stderr)
-            self.send(500, "application/json", b'{"error": "Something went wrong in Studio. The terminal where you started it says more."}')
+            more = "Try it again." if "Electron/" in self.headers.get("User-Agent", "") else "The terminal where you started it says more."  # The app has none
+            self.send(500, "application/json", json.dumps({"error": f"Something went wrong in Studio ({type(error).__name__}). {more}"}).encode())
 
     def only_this_computer(self) -> None:
         """Other websites can also send requests to localhost. This turns them away."""
@@ -646,7 +922,7 @@ class Handler(BaseHTTPRequestHandler):
         kind = path.removeprefix("/api/upload/")
         if path in self.CHANGE:
             try:
-                body = json.loads(self.body(MAX_JSON) or b"{}")
+                body = json.loads(self.body(MAX_OPTIONS if path == "/api/kernel/load" else MAX_JSON) or b"{}")
             except ValueError:
                 raise Refused(400, "This isn't JSON.") from None
             if not isinstance(body, dict):
@@ -745,7 +1021,7 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(project: Path, host: str = "127.0.0.1", port: int = 8080, command: list[str] | None = None) -> Server:
-    studio = Studio(project, command or [sys.executable, str(BUILDER / "pi-image"), "build", "--json"])
+    studio = Studio(project, command or [sys.executable, str(BUILDER / "pi-image")])
     server = Server((host, port), type("StudioHandler", (Handler,), {"studio": studio}))
     server.studio = studio
     return server
@@ -766,4 +1042,5 @@ def serve(project: Path, host: str = "0.0.0.0", port: int = 8080) -> None:
     except KeyboardInterrupt:
         print("Closing Studio.", flush=True)
     finally:
+        server.studio.kernel.close()
         server.studio.build.close()

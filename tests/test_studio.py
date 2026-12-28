@@ -9,11 +9,15 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
+from urllib.parse import quote
 
 from PIL import Image
 from support import ProjectTest, settings, values
 
-from piimage import studio
+from piimage import build as builder
+from piimage import setups, studio
 
 FAKE_BUILD = """
 import json, os, signal, sys, time
@@ -25,6 +29,9 @@ signal.signal(signal.SIGTERM, stop)
 emit(type="plan", steps=[{"key": "stage0", "label": "Downloading", "seconds": 600}], reused=False)
 emit(type="step", key="stage0", time="13:20:52")
 print("not JSON")
+if "kernel" in sys.argv:
+    emit(type="done", kernel=["linux-image-6.18.70-studio-rpi-v8_1_arm64.deb"], version="6.18.70-studio-rpi-v8", minutes=74)
+    sys.exit()
 emit(type="log", line="Fetched a file for " + os.environ["PROJECT_DIR"])
 emit(type="log", line="Password: " + os.environ.get("FIRST_USER_PASS", "not in the environment"))
 %s
@@ -299,6 +306,23 @@ class BuildTest(StudioTest):
         self.json("POST", "/api/build", {})  # A new one can start right away
 
 
+    def test_only_the_kernel(self):
+        """For a Pi that already runs, so nobody has to choose a password for it."""
+        self.json("POST", "/api/save", {"values": {"KERNEL": "custom"}}, status=422)
+        self.json("POST", "/api/save", {"values": {"KERNEL": "custom"}, "only": "kernel"})
+        self.json("POST", "/api/build", {}, status=422)
+        self.json("POST", "/api/build", {"only": "image"}, status=400)
+        self.json("POST", "/api/build", {"only": "kernel"})
+        events = self.events(("done", "failed"))
+        self.assertEqual((events[1]["only"], events[-1]["kernel"]), ("kernel", ["linux-image-6.18.70-studio-rpi-v8_1_arm64.deb"]))
+
+    def test_only_the_kernel_needs_its_settings(self):
+        for changed in ({}, {"KERNEL": "custom", "KERNEL_VERSION": "../x"}, {"KERNEL": "custom", "KIOSK_URL": "x\ny"}):
+            problems = self.json("POST", "/api/save", {"values": changed, "only": "kernel"}, status=422)["problems"]
+            self.assertEqual(list(problems), [list(changed)[-1] if changed else "KERNEL"])
+        self.assertFalse(self.config.exists())
+
+
 class StoppedBuildTest(BuildTest):
     build = WAIT
     test_events_from_the_start = test_needs_good_settings = None
@@ -331,6 +355,280 @@ class CrashedBuildTest(BuildTest):
         self.assertEqual(last["type"], "failed")
         self.assertIn("code 3", last["message"])
         self.assertIn("not JSON", last["log"])
+
+
+class FakeMenu:
+    """Four options. Speaks like Menu in kernel.py."""
+
+    def __init__(self, engine: "FakeKernel", project, model: str) -> None:
+        self.engine, self.project, self.model, self.closed = engine, project, model, False
+        self.options = engine.read_options(project)
+
+    def info(self) -> dict:
+        return {"version": "6.18.70", "model": self.model, "models": self.engine.models("arm64"), "visible": 4}
+
+    def page(self, id: int = 0) -> dict:
+        if id == 13:
+            raise builder.BuildError("There is no such menu.")
+        return {"id": id, "title": "Main", "path": [], "items": [{"name": name, "value": value} for name, value in self.options.items()]}
+
+    def search(self, text: str) -> dict:
+        return {"items": [{"name": name} for name in self.options if text.upper() in name], "more": False}
+
+    def chosen(self) -> dict:
+        return {"items": [{"name": name} for name in self.options]}
+
+    def help(self, name: str) -> dict:
+        return {"name": name, "text": "Explained"}
+
+    def export(self) -> str:
+        return "CONFIG_A=y\n"
+
+    def keep(self, options: dict) -> dict:
+        changed = [name for name in {*self.options, *options} if self.options.get(name) != options.get(name)]
+        self.options = options
+        self.engine.write_options(self.project, options)
+        return {"changed": changed, "options": options}
+
+    def set(self, name: str, value: str) -> dict:
+        if value == "wrong":
+            raise builder.BuildError("That isn't possible.")
+        return self.keep({**self.options, name: value})
+
+    def reset(self, name: str | None = None) -> dict:
+        return self.keep({other: value for other, value in self.options.items() if name and other != name})
+
+    def load(self, text: str) -> dict:
+        return {"chosen": 1, "unknown": [], **self.keep(self.engine.parse(text))}
+
+    def quick(self) -> list[dict]:
+        return [{"key": "timer", "label": "Faster timer", "help": "", "on": self.options.get("HZ_1000") == "y"}]
+
+    def set_quick(self, key: str, on: bool) -> dict:
+        return self.set("HZ_1000", "y") if on else self.reset("HZ_1000")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeKernel:
+    """The parts of kernel.py that Studio uses. go makes a menu that is opening wait."""
+
+    QUICK = (SimpleNamespace(key="timer", label="Faster timer", help="", options={"HZ_1000": "y"}, models=None),
+             SimpleNamespace(key="pages", label="Small pages", help="", options={"ARM64_4K_PAGES": "y"}, models=("2712",)),
+             SimpleNamespace(key="never", label="Not in this kernel", help="", options={"NOWHERE": "y"}, models=None))
+
+    def __init__(self) -> None:
+        self.go, self.menus, self.problem = threading.Event(), [], None
+        self.go.set()
+        self.Menu = SimpleNamespace(open=self.open)
+
+    def open(self, values, project, emit, model="", stop=None) -> FakeMenu:
+        emit({"type": "step", "label": "Downloading"})
+        emit({"type": "log", "line": "50%"})
+        while not self.go.wait(0.01):
+            emit({"type": "log", "line": "60%"})
+        if self.problem:
+            raise self.problem
+        self.menus.append(FakeMenu(self, project, model or "v8"))
+        return self.menus[-1]
+
+    def versions(self, source: str) -> dict:
+        if "gone" in source:
+            raise builder.BuildError("There is nothing at this address.")
+        return {"recommended": "rpi-6.18.y", "branches": [], "tags": [], "fresh": True}
+
+    def models(self, _arch: str) -> list[dict]:
+        return [{"key": "v8", "label": "Pi 4"}, {"key": "2712", "label": "Pi 5"}]
+
+    def parse(self, text: str) -> dict[str, str]:
+        return dict(line.removeprefix("CONFIG_").split("=", 1) for line in text.splitlines() if line.startswith("CONFIG_"))
+
+    def read_options(self, project) -> dict[str, str]:
+        file = project / "customize/kernel/kernel.config"
+        return self.parse(file.read_text()) if file.exists() else {}
+
+    def write_options(self, project, options: dict[str, str]) -> None:
+        file = project / "customize/kernel/kernel.config"
+        file.parent.mkdir(exist_ok=True)
+        file.write_text("".join(f"CONFIG_{name}={value}\n" for name, value in options.items()))
+
+
+class KernelTest(StudioTest):
+    build = WAIT
+    CUSTOM = {"KERNEL": "custom"}
+
+    def setUp(self) -> None:
+        self.engine = FakeKernel()
+        patch = mock.patch.object(studio, "engine", lambda: self.engine)
+        patch.start()
+        self.addCleanup(patch.stop)
+        super().setUp()
+        self.addCleanup(self.server.studio.kernel.close)
+        self.addCleanup(self.engine.go.set)
+
+    def state(self, wanted: str) -> dict:
+        for _ in range(300):
+            if (state := self.json("GET", "/api/kernel/state"))["state"] == wanted:
+                return state
+            time.sleep(0.01)
+        self.fail(f"{state}, not {wanted}")
+
+    def open(self, **more: str) -> int:
+        self.json("POST", "/api/kernel/open", {"values": self.CUSTOM, **more})
+        return self.state("open")["number"]
+
+    def test_lists(self):
+        self.assertEqual(self.json("GET", "/api/kernel/versions")["recommended"], "rpi-6.18.y")
+        self.assertIn("nothing", self.json("GET", "/api/kernel/versions?source=https://example.com/gone", status=502)["error"])
+        self.json("GET", "/api/kernel/versions?source=--upload-pack=x", status=400)
+        self.assertEqual(self.json("GET", "/api/kernel/models?arch=armhf")["models"][0]["key"], "v8")
+        self.json("GET", "/api/kernel/models?arch=../x", status=400)
+        with mock.patch.object(builder, "os_versions", lambda arch: {"newest": arch, "older": [], "fresh": True}, create=True):
+            self.assertEqual(self.json("GET", "/api/os-versions?arch=arm64")["newest"], "arm64")
+
+    def test_opening_shows_steps_and_can_be_stopped(self):
+        self.engine.go.clear()
+        self.json("POST", "/api/kernel/open", {"values": self.CUSTOM})
+        for _ in range(100):
+            if (state := self.json("GET", "/api/kernel/state"))["steps"]:
+                break
+            time.sleep(0.01)
+        self.assertEqual((state["state"], state["step"], state["info"]), ("opening", "Downloading", None))
+        self.assertEqual(self.json("POST", "/api/kernel/close", {})["state"], "closed")
+        self.server.studio.kernel.opener.join(5)
+        self.assertEqual((self.engine.menus, self.json("GET", "/api/kernel/state")["state"]), ([], "closed"))
+
+    def test_use(self):
+        number = self.open()
+        self.assertEqual(self.json("GET", "/api/kernel/state")["info"]["model"], "v8")
+        self.assertEqual(self.json("GET", f"/api/kernel/page?id=3&menu={number}")["id"], 3)
+        self.json("GET", f"/api/kernel/page?id=x&menu={number}", status=400)
+        self.assertEqual(self.json("GET", f"/api/kernel/page?id=13&menu={number}", status=422)["error"], "There is no such menu.")
+        answer = self.json("POST", "/api/kernel/set", {"menu": number, "name": "BTRFS_FS", "value": "y"})
+        self.assertEqual((answer["changed"], answer["before"]), (["BTRFS_FS"], ""))
+        self.assertEqual(self.json("GET", "/api/kernel/state")["chosen"], 1)
+        self.assertEqual(self.json("GET", f"/api/kernel/search?text=btrfs&menu={number}")["items"], [{"name": "BTRFS_FS"}])
+        self.assertEqual(self.json("GET", f"/api/kernel/help?name=BTRFS_FS&menu={number}")["text"], "Explained")
+        self.assertEqual(self.json("GET", f"/api/kernel/export?menu={number}")["text"], "CONFIG_A=y\n")
+        self.json("POST", "/api/kernel/set", {"menu": number, "name": "X", "value": "wrong"}, status=422)
+        self.json("POST", "/api/kernel/set", {"menu": number, "name": "X", "value": 1}, status=400)
+        self.json("POST", "/api/kernel/set", {"menu": number, "name": "X"}, status=400)
+
+    def test_every_change_can_be_undone(self):
+        number = self.open()
+        self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"})
+        for path, body in (("reset", {}), ("load", {"text": "CONFIG_B=m\n"}), ("reset", {"name": "A"})):
+            before = self.json("POST", f"/api/kernel/{path}", {"menu": number, **body})["before"]
+            self.assertNotIn("A", self.engine.read_options(self.project))
+            self.json("POST", "/api/kernel/load", {"menu": number, "text": before})
+            self.assertEqual(self.engine.read_options(self.project), {"A": "y"})
+        self.json("POST", "/api/kernel/load", {"menu": number, "text": ""})
+        self.assertEqual(self.engine.read_options(self.project), {})
+
+    def test_a_complete_config_fits(self):
+        text = "# CONFIG_LONG is not set\n" * 20000
+        self.json("POST", "/api/kernel/load", {"menu": self.open(), "text": text})
+        self.assertEqual(self.ask("POST", "/api/kernel/load", b"x" * (studio.MAX_OPTIONS + 1))[0], 413)
+
+    def test_two_tabs(self):
+        number = self.open()
+        self.assertEqual(self.open(), number)  # The same kernel, so the same menu
+        self.assertNotEqual(self.open(model="2712"), number)
+        self.assertTrue(self.engine.menus[0].closed)
+        self.assertTrue(self.json("GET", f"/api/kernel/page?menu={number}", status=409)["closed"])
+        self.assertTrue(self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"}, status=409)["closed"])
+        self.assertEqual(self.engine.read_options(self.project), {})
+
+    def test_what_goes_wrong_is_explained(self):
+        for problem, text in ((builder.BuildError("GitHub is away."), "GitHub is away."), (ValueError("odd"), "odd")):
+            self.engine.problem = problem
+            with mock.patch("sys.stderr"):
+                self.json("POST", "/api/kernel/open", {"values": self.CUSTOM})
+                self.assertIn(text, self.state("failed")["message"])
+        self.engine.problem = None
+        self.open()
+
+    def test_opening_needs_good_settings(self):
+        self.assertEqual(list(self.json("POST", "/api/kernel/open", {"values": {}}, status=422)["problems"]), ["KERNEL"])
+        self.assertEqual(list(self.json("POST", "/api/kernel/open", {"values": {**self.CUSTOM, "KERNEL_VERSION": "--x"}}, status=422)["problems"]), ["KERNEL_VERSION"])
+
+    def switches(self) -> dict[str, bool]:
+        return {switch["key"]: switch["on"] for switch in self.json("GET", "/api/kernel/quick")["quick"]}
+
+    def test_switches_without_a_menu(self):
+        self.engine.write_options(self.project, {"A": "y"})
+        self.assertEqual(self.switches(), {"timer": False, "pages": False, "never": False})
+        self.assertEqual(self.json("POST", "/api/kernel/quick", {"key": "timer", "on": True})["chosen"], 2)
+        self.assertEqual(self.engine.read_options(self.project), {"A": "y", "HZ_1000": "y"})
+        self.json("POST", "/api/kernel/quick", {"key": "timer", "on": False})
+        self.assertEqual(self.engine.read_options(self.project), {"A": "y"})
+        self.json("POST", "/api/kernel/quick", {"key": "nope", "on": True}, status=400)
+
+    def test_switches_with_a_menu(self):
+        self.open()
+        self.assertEqual(self.switches(), {"timer": False, "pages": False})  # pages is for another model, never isn't in this kernel
+        self.json("POST", "/api/kernel/quick", {"key": "timer", "on": True})
+        self.assertEqual(self.engine.menus[0].options, {"HZ_1000": "y"})
+        self.json("POST", "/api/kernel/quick", {"key": "pages", "on": True})
+        self.assertTrue(self.engine.menus[0].closed)
+        self.assertEqual(self.switches(), {"timer": True, "pages": True, "never": False})
+
+    def test_a_switch_while_it_opens(self):
+        self.engine.go.clear()
+        real = self.engine.Menu.open
+
+        def slow(*args):
+            self.engine.go.set()  # The menu has read the options, and then someone uses a switch
+            menu = real(*args)
+            self.engine.write_options(self.project, {"HZ_1000": "y"})
+            return menu
+
+        self.engine.Menu.open = slow
+        self.open()
+        self.assertEqual(self.engine.menus[0].options, {"HZ_1000": "y"})
+
+    def test_options_stay_with_their_setup(self):
+        self.json("POST", "/api/save", {"values": values(**self.CUSTOM)})
+        number = self.open()
+        self.json("POST", "/api/kernel/set", {"menu": number, "name": "A", "value": "y"})
+        self.json("POST", "/api/setups/open", {"name": "workshop", "new": True})
+        self.assertTrue(self.engine.menus[0].closed)
+        self.open()
+        with setups.alone(self.project):  # In the terminal
+            setups.switch(self.project, "My Pi")
+        self.assertEqual(self.json("GET", "/api/kernel/state")["state"], "closed")
+        self.assertEqual(self.ask("POST", "/api/kernel/open", {"values": self.CUSTOM}, X_Pi_Setup=quote("workshop"))[0], 412)
+
+    def test_a_build_gets_the_source(self):
+        self.json("POST", "/api/save", {"values": values(**self.CUSTOM)})
+        self.open()
+        self.json("POST", "/api/build", {})
+        self.assertTrue(self.engine.menus[0].closed)
+        self.assertTrue(self.json("POST", "/api/kernel/open", {"values": self.CUSTOM}, status=409)["building"])
+
+    def test_a_build_without_a_kernel_changes_nothing(self):
+        self.json("POST", "/api/save", {"values": values()})
+        self.open()
+        self.json("POST", "/api/build", {})
+        self.assertEqual(self.open(), self.json("GET", "/api/kernel/state")["number"])
+        self.assertFalse(self.engine.menus[0].closed)
+
+    def test_patches(self):
+        self.put("kernel/20-b.patch", "x")
+        self.put("kernel/10-a.patch", "x")
+        self.assertEqual(self.json("GET", "/api/kernel/state")["patches"], ["10-a.patch", "20-b.patch"])
+
+    def test_unexpected_problems_only_mention_a_terminal_that_is_there(self):
+        self.engine.models = None
+        with mock.patch("sys.stderr"):
+            self.assertIn("terminal", self.ask("GET", "/api/kernel/models")[1].decode())
+            self.assertNotIn("terminal", self.ask("GET", "/api/kernel/models", User_Agent="Chrome/140 Electron/38 Safari/537")[1].decode())
+
+    def test_other_websites_cant_reach_it(self):
+        for path in ("open", "close", "set", "reset", "load", "quick"):
+            self.assertEqual(self.ask("POST", f"/api/kernel/{path}", {}, X_Pi_Image=None)[0], 403)
+        self.assertEqual(self.ask("GET", "/api/kernel/state", Sec_Fetch_Site="cross-site")[0], 403)
 
 
 if __name__ == "__main__":
